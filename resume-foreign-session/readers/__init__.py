@@ -1,5 +1,16 @@
 """All agent reader implementations."""
 
+from readers.antigravity import (
+    ANTIGRAVITY_ROOTS,
+    _antigravity_gemini_dir,
+    _antigravity_quick_meta,
+    _antigravity_roots,
+    _antigravity_source,
+    _antigravity_summaries,
+    _discover_antigravity,
+    _find_antigravity_id,
+    read_antigravity_session,
+)
 from readers.amp import (
     _amp_cwd_from_tree,
     _amp_data_dir,
@@ -187,12 +198,18 @@ from readers.qoder import (
 )
 
 __all__ = [
+    "ANTIGRAVITY_ROOTS",
     "_amp_cwd_from_tree",
     "_amp_data_dir",
     "_amp_quick_meta",
     "_amp_thread_dir",
     "_amp_thread_location",
     "_amp_turn_blocks",
+    "_antigravity_gemini_dir",
+    "_antigravity_quick_meta",
+    "_antigravity_roots",
+    "_antigravity_source",
+    "_antigravity_summaries",
     "_claude_chain",
     "_claude_config_dir",
     "_claude_leaf",
@@ -224,6 +241,7 @@ __all__ = [
     "_decode_jsonish",
     "_devin_data_dirs",
     "_discover_amp",
+    "_discover_antigravity",
     "_discover_claude",
     "_discover_claude_layout",
     "_discover_codex",
@@ -253,6 +271,7 @@ __all__ = [
     "_dsh_read_records",
     "_dsh_sessions_dir",
     "_find_amp_id",
+    "_find_antigravity_id",
     "_find_claude_id",
     "_find_codex_id",
     "_find_commandcode_id",
@@ -316,6 +335,7 @@ __all__ = [
     "_zcode_db_paths",
     "cursor_workspace_hash",
     "read_amp_session",
+    "read_antigravity_session",
     "read_claude_session",
     "read_codex_session",
     "read_commandcode_session",

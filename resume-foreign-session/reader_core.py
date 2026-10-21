@@ -30,6 +30,7 @@ TOOLS = (
     "pi",
     "dsh",
     "workbuddy",
+    "antigravity",
 )
 ANY_TOOL = "any"
 SELECTABLE = TOOLS + (ANY_TOOL,)
@@ -50,6 +51,9 @@ TOOL_ALIASES = {
     "deepseek-cli": "dsh",
     "work-buddy": "workbuddy",
     "workbuddy-ai": "workbuddy",
+    "agy": "antigravity",
+    "antigravity-ide": "antigravity",
+    "antigravity-cli": "antigravity",
 }
 
 UUID_RE = re.compile(
@@ -269,16 +273,18 @@ TOOL_PATH_PARAMS: dict[str, tuple[tuple[str, ...], bool]] = {
     "write": (("file_path", "filePath", "path"), True),
     "patch": (("file_path", "filePath", "path"), True),
     "notebookedit": (("notebook_path", "notebookPath"), True),
-    "edit_file": (("target_file", "file_path", "filePath", "path"), True),
+    "edit_file": (("target_file", "TargetFile", "Target", "Path", "file_path", "filePath", "path"), True),
+    "replace_file_content": (("TargetFile", "target_file", "file_path", "path"), True),
     "create_file": (("path", "file_path"), True),
-    "write_file": (("path", "file_path", "filePath", "target_file"), True),
+    "write_file": (("path", "Path", "file_path", "filePath", "target_file"), True),
+    "write_to_file": (("TargetFile", "target_file", "file_path", "path"), True),
     "search_replace": (("file_path", "path", "target_file"), True),
     "str_replace": (("path", "file_path"), True),
     "str_replace_editor": (("path", "file_path"), True),
     "read": (("file_path", "filePath", "path"), False),
-    "read_file": (("target_file", "file_path", "filePath", "absolutePath", "path"), False),
+    "read_file": (("target_file", "file_path", "filePath", "absolutePath", "AbsolutePath", "Path", "path"), False),
     "view": (("path", "file_path"), False),
-    "view_file": (("path", "file_path"), False),
+    "view_file": (("path", "file_path", "AbsolutePath"), False),
 }
 
 PATCH_TOOLS = {"apply_patch", "applypatch"}
@@ -373,7 +379,7 @@ def _as_text(raw: Any) -> str:
         return ""
 
 
-SHELL_COMMAND_KEYS = ("command", "cmd", "script", "shell_command", "input", "code")
+SHELL_COMMAND_KEYS = ("command", "cmd", "CommandLine", "script", "shell_command", "input", "code")
 
 
 def _shell_command_text(raw: Any) -> str:

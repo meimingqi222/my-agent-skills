@@ -833,3 +833,132 @@ class WorkBuddyTests(unittest.TestCase):
             # Naming the running session explicitly is still honoured.
             named = resolve_session("workbuddy", self.MAIN_ID, self.cwd, exclude=exclude)
             self.assertEqual(named["session_id"], self.MAIN_ID)
+
+
+def _pbi(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _pbs(field, value):
+    raw = value.encode("utf-8") if isinstance(value, str) else value
+    return _pbi((field << 3) | 2) + _pbi(len(raw)) + raw
+
+
+def _pbv(field, n):
+    return _pbi(field << 3) + _pbi(n)
+
+
+class AntigravityTests(unittest.TestCase):
+    """Antigravity SQLite-of-protobuf stores under ~/.gemini/<root>/conversations."""
+
+    CONV_ID = "aaaaaaaa-0000-4000-8000-00000000000a"
+
+    def setUp(self):
+        from readers.antigravity import read_antigravity_session
+
+        self.read = read_antigravity_session
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "antigravity"
+        self.conv_dir = self.root / "conversations"
+        self.conv_dir.mkdir(parents=True)
+        self.cwd = str(Path(self.tmp.name) / "proj")
+        Path(self.cwd).mkdir()
+
+    def make_db(self, conv_id=None, nested=False):
+        conv_id = conv_id or self.CONV_ID
+        db_path = self.conv_dir / f"{conv_id}.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE steps (idx integer, step_type integer, status integer, "
+                     "has_subtrajectory numeric, metadata blob, error_details blob, "
+                     "permissions blob, task_details blob, render_info blob, step_payload blob)")
+        conn.execute("CREATE TABLE trajectory_meta (trajectory_id text, cascade_id text, "
+                     "trajectory_type integer, source integer)")
+        conn.execute("CREATE TABLE trajectory_metadata_blob (id text, data blob)")
+        uri = "file:///" + self.cwd.replace("\\", "/")
+        envelope = (_pbs(1, uri) + _pbs(1, uri)
+                    + _pbs(3, _pbs(1, "me/proj") + _pbs(2, "https://example.com/x.git"))
+                    + _pbs(4, "main"))
+        conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)",
+                     (_pbs(1, envelope),))
+        conn.execute("INSERT INTO trajectory_meta VALUES (?, ?, 4, 1)", ("traj-1", conv_id))
+        meta = lambda call: _pbs(5, _pbs(4, call))
+        steps = [
+            (0, 14, 3, _pbv(1, 14) + _pbs(19, _pbs(2, "hello antigravity"))),
+            (1, 15, 3, _pbv(1, 15) + _pbs(20, _pbs(3, "ag answer"))),
+            (2, 132, 3, _pbv(1, 132) + meta(_pbs(1, "c1") + _pbs(2, "run_command")
+                + _pbs(3, json.dumps({"CommandLine": 'git commit -m "ship it"'})))),
+            (3, 8, 3, _pbv(1, 8) + meta(_pbs(1, "c2") + _pbs(2, "write_to_file")
+                + _pbs(3, json.dumps({"TargetFile": self.cwd + "/src/a.py", "CodeContent": "x"})))
+                + _pbs(14, _pbs(4, "file written"))),
+            (4, 101, 3, _pbv(1, 101) + _pbs(114, _pbs(1, "task noise"))),
+        ]
+        conn.executemany("INSERT INTO steps (idx, step_type, status, step_payload) "
+                         "VALUES (?, ?, ?, ?)", steps)
+        conn.commit()
+        conn.close()
+
+        summaries = sqlite3.connect(self.root / "conversation_summaries.db")
+        try:
+            summaries.execute("CREATE TABLE conversation_summaries ("
+                              "conversation_id text, title text, preview text, step_count integer, "
+                              "last_modified_time datetime, workspace_uris text, status text, "
+                              "source text, project_id text, agent_name text, "
+                              "parent_conversation_id text, nesting_depth integer)")
+        except sqlite3.OperationalError:
+            pass
+        summaries.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, preview, "
+            "last_modified_time, workspace_uris, parent_conversation_id, nesting_depth) "
+            "VALUES (?, 'AG Title', '', '2026-10-21 04:45:47+00:00', ?, ?, ?)",
+            (conv_id, json.dumps([uri]), "parent-1" if nested else "", 1 if nested else 0))
+        summaries.commit()
+        summaries.close()
+        return db_path
+
+    def test_reader_decodes_protobuf_steps(self):
+        res = self.read(self.make_db())
+        self.assertEqual(res["tool"], "antigravity")
+        self.assertEqual(res["session_id"], self.CONV_ID)
+        self.assertEqual(res["branch"], "main")
+        self.assertEqual(res["title"], "AG Title")
+        texts = [t["text"] for t in res["turns"]]
+        self.assertIn("hello antigravity", texts)
+        self.assertIn("ag answer", texts)
+        calls = [c for t in res["turns"] for c in t["tool_calls"]]
+        self.assertEqual([c["name"] for c in calls], ["run_command", "write_to_file"])
+        self.assertEqual(res["git_activity"]["commits"], ["ship it"])
+        touched = [f["path"] for f in res["files_touched"]]
+        self.assertIn("src/a.py", touched)
+        codes = {w["code"] for w in res["warnings"]}
+        self.assertIn("unknown_records_skipped", codes)
+        self.assertNotIn("subagent_session", codes)
+
+    def test_nested_trajectory_warns_and_pb_rejected(self):
+        nested_id = "bbbbbbbb-0000-4000-8000-00000000000b"
+        res = self.read(self.make_db(nested_id, nested=True))
+        self.assertIn("subagent_session", {w["code"] for w in res["warnings"]})
+        pb = self.conv_dir / "cccccccc-0000-4000-8000-00000000000c.pb"
+        pb.write_bytes(os.urandom(64))
+        with self.assertRaises(sr.ReaderError):
+            self.read(pb)
+
+    def test_discovery_filters_cwd_and_skips_nested(self):
+        from unittest import mock
+        import readers.antigravity as ag
+
+        self.make_db()
+        self.make_db("bbbbbbbb-0000-4000-8000-00000000000b", nested=True)
+        gemini = Path(self.tmp.name)
+        with mock.patch.object(ag, "_antigravity_gemini_dir", return_value=gemini):
+            listed = rd.discover_sessions("antigravity", self.cwd, 0)
+            self.assertEqual([s["session_id"] for s in listed], [self.CONV_ID])
+            self.assertEqual(listed[0]["title"], "AG Title")

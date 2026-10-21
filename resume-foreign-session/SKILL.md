@@ -4,7 +4,7 @@ description: >
   Resume or continue work from a recent session created by another coding agent:
   Claude Code, Codex, Cursor, AmpCode, Devin, OpenCode, OpenCode v2, Qoder,
   Command Code, Grok (Grok Build), zcode, Maka, pi (pi-coding-agent), DSH
-  (DeepSeek Harness), or WorkBuddy. Use when the user switched tools and wants to pick up
+  (DeepSeek Harness), WorkBuddy, or Antigravity. Use when the user switched tools and wants to pick up
   where a previous session left off, or names a session from one of those
   tools by description, path, or native ID.
 license: Apache-2.0
@@ -13,8 +13,8 @@ metadata:
   derived-from: >
     Grok CLI bundled skill `shared/resume-session` (Apache-2.0); extended with
     AmpCode, Devin, OpenCode, OpenCode v2, Qoder, Command Code, Grok, zcode,
-    Maka, pi, DSH, and WorkBuddy support and a handoff digest.
-  tools: claude-code, codex, cursor, ampcode, devin, opencode, opencode2, qoder, command-code, grok, zcode, maka, pi, dsh, workbuddy
+    Maka, pi, DSH, WorkBuddy, and Antigravity support and a handoff digest.
+  tools: claude-code, codex, cursor, ampcode, devin, opencode, opencode2, qoder, command-code, grok, zcode, maka, pi, dsh, workbuddy, antigravity
   # Claude Code v2.1.129+ expands ${CLAUDE_SKILL_DIR} here so the reader runs
   # without a permission prompt; other harnesses ignore this field.
 allowed-tools: Bash(${CLAUDE_SKILL_DIR}/session_reader.py *)
@@ -31,9 +31,11 @@ This skill reads sessions created by **Claude Code** (`claude`), **Codex**
 **zcode** (`zcode`), **Maka** (`maka`), **pi** (`pi`, the pi-coding-agent,
 also accepted as `pi-coding-agent` or `pi-agent`), **DSH** (`dsh`,
 DeepSeek Harness, also accepted as `deepseek`, `deepseek-harness`, or
-`deepseek-cli`), or **WorkBuddy** (`workbuddy`, Tencent's CodeBuddy-based
+`deepseek-cli`), **WorkBuddy** (`workbuddy`, Tencent's CodeBuddy-based
 desktop agent, both the `~/.workbuddy` and `~/.workbuddy-ai` builds; also
-accepted as `work-buddy`) and produces a safe handoff so you can continue the user's
+accepted as `work-buddy`), or **Antigravity** (`antigravity`, Google's
+agentic IDE / `agy` CLI; also accepted as `agy`, `antigravity-cli`, or
+`antigravity-ide`) and produces a safe handoff so you can continue the user's
 work in this session.
 
 ## Start here
@@ -45,7 +47,7 @@ command answers it (resolve `$READER` first - see **Locate the reader** below):
 python3 "$READER" any show latest --cwd <cwd>
 ```
 
-`any` sweeps all fifteen tools and picks the globally newest session. The default
+`any` sweeps all sixteen tools and picks the globally newest session. The default
 output is a **handoff digest**, typically under 10 KB rather than the whole
 transcript:
 
@@ -114,7 +116,7 @@ python3 "$READER" <tool> show [ref] [--cwd <cwd>] [--full] [--tail N] [--json]
 
 `<tool>` is `any`, or one of `claude`, `codex`, `cursor`, `amp`, `devin`,
 `opencode`, `opencode2`, `qoder`, `commandcode`, `grok`, `zcode`, `maka`,
-`pi`, `dsh`, `workbuddy`.
+`pi`, `dsh`, `workbuddy`, `antigravity`.
 Prefer `any` unless the user named a tool.
 
 Arguments for `show`:
@@ -130,7 +132,11 @@ Arguments for `show`:
   [references/tool-quirks.md](references/tool-quirks.md).
 - **A native session ID or transcript/store path** — accepted directly. For
   Grok that path is the session directory under `~/.grok/sessions/` or the
-  `chat_history.jsonl` inside it.
+  `chat_history.jsonl` inside it. For Antigravity it is the
+  `conversations/<id>.db` store (or the matching `brain/<id>/` folder) under
+  `~/.gemini/antigravity`, `~/.gemini/antigravity-cli`, or
+  `~/.gemini/antigravity-ide`; the older `.pb` trajectory files are encrypted
+  and cannot be read offline.
 - **Free text** — matched against the tool's `list` results. If the text is
   ambiguous, the reader exits with all matches; never guess, show the
   candidate list and ask the user to choose.

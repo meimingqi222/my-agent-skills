@@ -19,8 +19,10 @@ from reader_core import (
     _timestamp_to_millis,
 )
 from readers import (
+    _antigravity_gemini_dir,
     _commandcode_config_dir,
     _discover_amp,
+    _discover_antigravity,
     _discover_claude,
     _discover_codex,
     _discover_commandcode,
@@ -37,6 +39,7 @@ from readers import (
     _discover_qoder,
     _discover_zcode,
     _find_amp_id,
+    _find_antigravity_id,
     _find_claude_id,
     _find_codex_id,
     _find_commandcode_id,
@@ -61,6 +64,7 @@ from readers import (
     _dsh_data_dir,
     _dsh_quick_meta,
     read_amp_session,
+    read_antigravity_session,
     read_claude_session,
     read_codex_session,
     read_commandcode_session,
@@ -212,6 +216,8 @@ def discover_sessions(
         sessions = _discover_dsh(requested_cwd, within_min)
     elif tool == "workbuddy":
         sessions = _discover_workbuddy(requested_cwd, within_min)
+    elif tool == "antigravity":
+        sessions = _discover_antigravity(requested_cwd, within_min)
     else:
         sessions = _discover_cursor_cli(requested_cwd, within_min)
         sessions.extend(_discover_cursor_desktop(requested_cwd, within_min))
@@ -236,6 +242,32 @@ def _candidate_from_path(tool: str, raw_path: str, cwd: str) -> dict[str, Any] |
     if tool != "commandcode" and _under(path, _commandcode_config_dir()):
         return None
     if tool != "grok" and _under(path, _grok_config_dir()):
+        return None
+    if tool != "antigravity" and _under(path, _antigravity_gemini_dir()):
+        return None
+    if tool == "antigravity":
+        if path.is_file() and path.suffix in {".db", ".pb"} and path.parent.name == "conversations":
+            return {
+                "tool": tool,
+                "source": "antigravity",
+                "session_id": path.stem,
+                "path": str(path),
+                "title": None,
+                "cwd": cwd,
+                "updated_at_ms": updated,
+            }
+        if path.is_dir() and path.parent.name == "brain":
+            store = path.parent.parent / "conversations" / f"{path.name}.db"
+            if store.is_file():
+                return {
+                    "tool": tool,
+                    "source": "antigravity",
+                    "session_id": path.name,
+                    "path": str(store),
+                    "title": None,
+                    "cwd": cwd,
+                    "updated_at_ms": _mtime_millis(store),
+                }
         return None
     if tool == "grok":
         session_dir = _grok_session_dir(path)
@@ -422,6 +454,7 @@ def _finders() -> dict[str, Any]:
         "pi": lambda sid, cwd: _find_pi_id(sid, cwd, _candidate_from_path),
         "dsh": lambda sid, cwd: _find_dsh_id(sid, cwd, _candidate_from_path),
         "workbuddy": _find_workbuddy_id,
+        "antigravity": lambda sid, cwd: _find_antigravity_id(sid, cwd, _candidate_from_path),
     }
 
 
@@ -527,4 +560,6 @@ def read_resolved_session(
         return read_dsh_session(candidate["path"], max_tool_chars)
     if tool == "workbuddy":
         return read_workbuddy_session(candidate["path"], max_tool_chars)
+    if tool == "antigravity":
+        return read_antigravity_session(candidate["path"], max_tool_chars)
     return read_cursor_session(candidate, max_tool_chars)
