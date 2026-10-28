@@ -152,9 +152,14 @@ class TestMetrics(unittest.TestCase):
                        NO_TEST_NOTE)
             repo.write(".agents/notes/implemented/spec-change/2026-01-05-spec.md",
                        NO_TEST_NOTE)
+            repo.write(".agents/notes/archived/bug-fix/2026-01-06-old.md",
+                       NOTE.replace("Status: implemented",
+                                    "Status: implemented\nArchived: 2026-01-06\n"
+                                    "Superseded-by: 2026-01-02-one.md"))
             r = run("--notes-dir", ".agents/notes", "--metrics",
                     cwd=repo.root)
             self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("notes: 5 (archived 1, implemented 4)", r.stdout)
             self.assertIn("spec-change 1", r.stdout)
             self.assertIn("test files cited by more than one note: 1", r.stdout)
             self.assertIn("2  tests/test_a.py", r.stdout)

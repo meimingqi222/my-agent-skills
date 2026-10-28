@@ -929,12 +929,16 @@ def metrics(notes):
                     continue
                 text = "\n".join(strip_fences(read_text_safe(md)))
                 by_lifecycle[top.name] += 1
+                if top.name == "archived":
+                    # Archived notes are history, not live locks; --for-path
+                    # already excludes them by default, and counting them here
+                    # would hide whether a merge actually reduced the live set.
+                    continue
                 by_class[second.name] += 1
-                if top.name != "archived":
-                    header = "\n".join(text.splitlines()[:6])
-                    if ("Superseded-by:" in header
-                            or "Partly-superseded-by:" in header):
-                        supersedes += 1
+                header = "\n".join(text.splitlines()[:6])
+                if ("Superseded-by:" in header
+                        or "Partly-superseded-by:" in header):
+                    supersedes += 1
                 seen = set()
                 for token in TEST_RE.findall(text):
                     left = token.partition(ANCHOR_SEP)[0].strip()
