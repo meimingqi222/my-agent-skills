@@ -165,18 +165,15 @@ def do_retire(ap, args):
 
 
 def warn_existing(notes, tests):
-    """List live notes already citing the same test files, so the author can
-    update the owner instead of adding a sibling note. Advisory only."""
+    """Return the live notes already citing the same test files.
+
+    Callers must refuse to create a sibling unless the author gives an explicit
+    reason: the skill's unit is one note per mechanism, and a hint is too easy
+    to scroll past. Returning the hits lets the caller print the owners in the
+    error instead of only a count.
+    """
     files = [t.partition("::")[0] for t in tests]
-    hits = VERIFIER.notes_citing(notes, files, include_archived=False)
-    if not hits:
-        return
-    print(f"note: {len(hits)} existing note(s) already cite {', '.join(sorted(set(files)))} -- "
-          f"if one owns this mechanism, update it instead of adding another:")
-    for h in hits[:5]:
-        print(f"  {h['rel']}: {h['title']}")
-    if len(hits) > 5:
-        print(f"  ... and {len(hits) - 5} more (verify-notes.py --for-path)")
+    return VERIFIER.notes_citing(notes, files, include_archived=False)
 
 
 # The standing rule `--install` writes into the repo's agent doc. SKILL.md shows
@@ -184,7 +181,7 @@ def warn_existing(notes, tests):
 STANDING_RULE = """
 ## Regression notes
 
-A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `{notes}` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. Before writing a note, update the one that already owns the mechanism if it exists.
+A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `{notes}` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. One note per mechanism, not per incident: if a change updates a test that a note already binds, update that note or archive it with `Superseded-by`; record a deliberately changed requirement as `spec-change`, not another `bug-fix`. `new-note.py` refuses a duplicate owner unless `--allow-duplicate "<why>"` is explicit.
 
 Before editing a file, run `{verifier} --notes-dir {notes} --for-path <paths>` and read the listed notes that bear on your change.
 
@@ -295,6 +292,11 @@ def main():
                          "defaults to a `tests/...` placeholder (fails strict verification "
                          "until replaced with a real path). Write `path::anchor` to bind "
                          "one exact test.")
+    ap.add_argument("--allow-duplicate", metavar="REASON", default="",
+                    help="create a sibling note even though existing notes already cite "
+                         "the same test file(s); REASON must say why (e.g. 'replaces "
+                         "2026-01-02-login.md'). Without this, the command refuses and "
+                         "points at the owner to update instead")
     ap.add_argument("--reason", default="",
                     help="required for --status rejected: why the proposal was declined")
     ap.add_argument("--supersedes", default="",
@@ -369,8 +371,25 @@ def main():
     target = Path(args.notes_dir) / args.status / args.cls / f"{date.today():%Y-%m-%d}-{slug}.md"
     if target.exists():
         ap.error(f"already exists: {target}")
+    if args.allow_duplicate and not args.tests:
+        ap.error("--allow-duplicate only makes sense with --test")
     if args.tests:
-        warn_existing(Path(args.notes_dir), args.tests)
+        hits = warn_existing(Path(args.notes_dir), args.tests)
+        if hits:
+            owners = "\n".join(f"  {h['rel']}: {h['title']}"
+                               for h in hits[:5])
+            if len(hits) > 5:
+                owners += f"\n  ... and {len(hits) - 5} more"
+            reason = args.allow_duplicate.strip()
+            if not reason:
+                ap.error(
+                    f"{len(hits)} existing note(s) already cite the same test "
+                    f"file(s):\n{owners}\n"
+                    "update the owner, or pass --allow-duplicate \"<why this is "
+                    "a new mechanism>\" if it is genuinely separate")
+            print(f"note: creating a sibling note on purpose: {reason}")
+            for h in hits[:5]:
+                print(f"  owner: {h['rel']}: {h['title']}")
 
     text = template_for(args.cls).read_text(encoding="utf-8-sig")
 

@@ -12,7 +12,7 @@ The standing rule, so every agent session enforces the gate:
 ```markdown
 ## Regression notes
 
-A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `.agents/notes` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. Before writing a note, update the one that already owns the mechanism if it exists.
+A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `.agents/notes` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. One note per mechanism, not per incident: if a change updates a test that a note already binds, update that note or archive it with `Superseded-by`; record a deliberately changed requirement as `spec-change`, not another `bug-fix`. `new-note.py` refuses a duplicate owner unless `--allow-duplicate "<why>"` is explicit.
 
 Before editing a file, run `verify-notes.py --notes-dir .agents/notes --for-path <paths>` and read the listed notes that bear on your change — the reverse lookup is what makes the notes tripwires instead of an archive.
 
@@ -90,6 +90,7 @@ Rules the verifier enforces:
 - `bug-fix` in `implemented/` or `archived/` requires `## Verification` with:
   - at least one backticked test path that exists (`--no-strict` degrades a missing target to a warning), and
   - a `Proved:` line recording that the regression test was seen to fail before the fix and to pass after; the line must not still carry the template placeholder.
+- `spec-change` records a deliberate requirement change and uses the generic skeleton: no `Proved:` line is required, but the test pinning the old behavior must change in the same commit and the old note must be archived or marked `Partly-superseded-by`. The verifier cannot enforce the intent; `--bound-changes` surfaces notes whose bound tests moved without them.
 - Machine-absolute tokens — registry hives (`HKLM\...`, `HKEY_CURRENT_USER\...`), drive paths (`C:\...`), UNC/verbatim paths, POSIX roots, `%VAR%` paths, and `scheme://` URLs — are never test targets: a note citing them in prose is describing the world, not binding a test.
 - Supersede pointers resolve, are not self-references, and form no cycle (see above).
 - Note basenames must be unique across the whole tree: `Superseded-by` and note references address notes by basename, so `bug-fix/2026-01-01-x.md` and `feature/2026-01-01-x.md` side by side are an error.

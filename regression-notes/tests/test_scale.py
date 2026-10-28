@@ -106,22 +106,36 @@ class TestForPath(unittest.TestCase):
             self.assertIn("[history] archived/bug-fix/2026-01-01-old.md: Old", r2.stdout)
 
 
-class TestDuplicateHint(unittest.TestCase):
-    def test_existing_owner_is_suggested(self):
+class TestDuplicateGuard(unittest.TestCase):
+    def test_existing_owner_refuses_a_sibling(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)
             repo.write("implemented/bug-fix/2026-01-01-retry.md", note("Retry latch", "src/core.py"))
             r = repo.new_note("--status", "implemented",
                               "--test", "tests/test_login.py::test_other", "another-fix")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("existing note(s) already cite", r.stderr)
+            self.assertIn("2026-01-01-retry.md: Retry latch", r.stderr)
+            self.assertIn("--allow-duplicate", r.stderr)
+            self.assertNotIn("created", r.stdout)
+
+    def test_explicit_reason_allows_a_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write("implemented/bug-fix/2026-01-01-retry.md", note("Retry latch", "src/core.py"))
+            r = repo.new_note("--status", "implemented",
+                              "--test", "tests/test_login.py::test_other",
+                              "--allow-duplicate", "replaces 2026-01-01-retry.md",
+                              "another-fix")
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("1 existing note(s) already cite tests/test_login.py", r.stdout)
-            self.assertIn("2026-01-01-retry.md: Retry latch", r.stdout)
+            self.assertIn("creating a sibling note on purpose", r.stdout)
             self.assertIn("created", r.stdout)
 
-    def test_no_hint_without_overlap(self):
+    def test_no_guard_without_overlap(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)
             r = repo.new_note("--status", "implemented", "--test", "tests/test_login.py", "first")
+            self.assertEqual(r.returncode, 0, r.stderr)
             self.assertNotIn("existing note", r.stdout)
 
 

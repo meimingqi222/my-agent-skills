@@ -1,11 +1,13 @@
 ---
 name: regression-notes
 description: >
-  Record non-obvious bug-fix decisions as Agent Notes bound to regression tests
-  so later AI-driven changes cannot silently undo them. Use when fixing a bug
-  that a future change could plausibly revert, reviewing such a fix, verifying a
-  notes tree, or asking when to write a postmortem. Do not use for routine fixes
-  a test and commit message already explain, feature docs, or changelogs.
+  Record non-obvious decisions behind behavior others rely on — a bug fix, a
+  requirement change, or an architecture choice — as Agent Notes bound to
+  regression tests so later AI-driven changes cannot silently undo them. Use
+  when fixing a bug a future change could plausibly revert, changing a
+  requirement, reviewing such a change, verifying a notes tree, or asking when
+  to write a postmortem. Do not use for routine fixes a test and commit message
+  already explain, feature docs, or changelogs.
 license: Apache-2.0
 metadata:
   author: meimingqi222
@@ -20,24 +22,25 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/verify-notes.py *), Bash(${CLAUD
 
 # Regression notes
 
-Version 0.6.0
+Version 0.7.0
 
 Use `python` or `py -3` when `python3` is unavailable (stock Windows).
 
-A lightweight port of the DeepSeek Harness Agent Note loop: a fix whose reason a later change could lose ships **one note (the why) + one regression test (the lock)** in the same change. The note records the decision; the test pins the behavior.
+A lightweight port of the DeepSeek Harness Agent Note loop: a change whose reason a later change could lose ships **one note (the why) + one regression test (the lock)** in the same change. The note records the decision; the test pins the behavior. The class decides which kind of decision it is: `bug-fix` for a broken contract, `spec-change` for a deliberately changed requirement, `feature`/`architecture` for new design.
 
 ## When to write a note
 
-Notes are the exception, tests are the default. A note is read before every edit to the files it cites, so each one costs every future change a little attention; a tree with a note per bug turns a hot file's lookup into hundreds of entries nobody reads. Decide per fix:
+Notes are the exception, tests are the default. A note is read before every edit to the files it cites, so each one costs every future change a little attention; a tree with a note per bug turns a hot file's lookup into hundreds of entries nobody reads. Decide per change:
 
-| The fix… | Write |
+| The change… | Write |
 | --- | --- |
 | was introduced and fixed inside the same uncommitted change | nothing — it never reached anyone |
 | is obvious from the code and its test | a regression test (prefer one more assertion in an existing test over a new file) and a clear commit message |
 | has a reason that fits in one line at the fix | that test, plus a code comment at the fix — the comment sits exactly where the tempting edit happens |
-| is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, a trade-off was made (e.g. performance for correctness), or the fix spans files or a shared contract/format | a note bound to its regression test |
+| is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, a trade-off was made (e.g. performance for correctness), or the change spans files or a shared contract/format | a note bound to its regression test |
+| intentionally changes a behavior a note or test already pins (a requirement/spec change) | update that note and its bound test in the same change; if the old decision is retired, archive it with `Superseded-by` and record the new contract as a `spec-change` note — never add a sibling `bug-fix` note |
 
-Before writing a note, find the note that already owns the mechanism (`--find`, or the hint `new-note.py` prints when other notes cite the same tests) and update it instead. One note per mechanism, not one per incident.
+Before writing a note, find the note that already owns the mechanism (`--find`, or the owners listed when `new-note.py` refuses a duplicate) and update it instead. One note per mechanism, not one per incident. `new-note.py` now refuses to scaffold a sibling when the same test file is already bound; pass `--allow-duplicate "<why this is a new mechanism>"` only when the split is genuinely intentional.
 
 ## Installing into a repository
 
@@ -147,9 +150,9 @@ Notes are path-encoded as `{proposed,implemented,rejected,archived}/{class}/yyyy
   - `proposed/` (`Status: proposed`) → `implemented/` (`Status: implemented`) → `archived/` (`Status: implemented` + `Archived: YYYY-MM-DD`). Moving `proposed/` → `implemented/` means rewriting `## Proposal` into a present-tense `## Decision` and folding `## Acceptance criteria` / `## Risks` into `## Consequences`.
   - `rejected/` (`Status: rejected — <why>`) keeps proposal-time sections (`## Problem`, `## Proposal`, `## Alternatives considered`, optionally `## Acceptance criteria` / `## Risks`) and is kept only while the losing proposal remains a tempting mistake.
   - `archived/` notes are frozen: once they carry `Archived: YYYY-MM-DD` they must not be edited again, and every archived note must be sealed (see below).
-- **Class** is closed: `bug-fix, feature, architecture, process, testing, simplification`. Adding a class requires updating this file and the `CLASSES` constant in `verify-notes.py` together; `new-note.py` reads the set from the verifier, so it cannot drift.
+- **Class** is closed: `bug-fix, spec-change, feature, architecture, process, testing, simplification`. `spec-change` records a deliberate requirement change; it uses the generic skeleton and therefore has no `Proved:` red-run requirement, but the test that pinned the old behavior must still be updated (and the old note archived or marked `Partly-superseded-by`) in the same change. Adding a class requires updating this file and the `CLASSES` constant in `verify-notes.py` together; `new-note.py` reads the set from the verifier, so it cannot drift.
 
-Every note follows one skeleton. `bug-fix` uses `templates/bug-fix.md`; the other classes use `templates/generic.md`, which is the same skeleton minus `## Verification` (only `bug-fix` binds a test):
+Every note follows one skeleton. `bug-fix` uses `templates/bug-fix.md`; the other classes, including `spec-change`, use `templates/generic.md`, which is the same skeleton minus `## Verification` (only `bug-fix` binds a test):
 
 ```markdown
 # Agent Note: <title>
@@ -185,7 +188,7 @@ Sealing, resealing, and retirement rules are in [references/gate-and-format.md](
 
 A note that contradicts the code is worse than no note: an agent following stale authority will regress the fix.
 
-Before creating a note, search the tree for an existing note that owns the same decision or mechanism (`--find` above). Update that note in the same change instead of duplicating it.
+Before creating a note, search the tree for an existing note that owns the same decision or mechanism (`--find` above). Update that note in the same change instead of duplicating it. `new-note.py` refuses to scaffold a sibling when the same test file is already bound; `--allow-duplicate "<why>"` is the explicit escape hatch for a genuinely separate mechanism.
 
 When a later decision replaces an earlier one, record the link in the header so the old note cannot be read as current authority:
 
@@ -195,6 +198,10 @@ When a later decision replaces an earlier one, record the link in the header so 
 Do not leave a partly replaced decision recorded only as an inline remark in the body — that is how a superseded `## Consequences` section keeps asserting behavior the code no longer has. The header pointer and the `## Superseded` section are what make the stale part legible.
 
 When code moves, renames, or deletes files referenced in an implemented note, update the note's paths and symbols in the same change — or delete the note when its subject is gone (git history keeps it). The verifier warns on missing test paths, unresolvable bare filenames, and dangling note references; you must catch stale module names, defaults, and prose claims it cannot see.
+
+`--bound-changes [--base REF]` is the change-time companion: it lists implemented notes whose bound test file changed in the current diff but that were not themselves touched. A note that follows its test is recording the new contract (update it); a note whose contract is retired must be archived or marked `Partly-superseded-by`. Run it over the same diff in CI or locally; it is advisory, so it surfaces the silent cases without blocking a merge.
+
+`--metrics` makes note debt visible: volume by class, test files cited by more than one note, `bug-fix` notes whose verification names no `tests/` path, and how often the supersede path is used. A tree can pass the verifier while turning into a pile of one-incident notes; run this periodically and consolidate hot files into one contract note.
 
 ## Regression binding
 
@@ -221,7 +228,7 @@ Record the red run in the `Proved:` line under `## Verification` (e.g. `Proved: 
 
 Notes earn nothing sitting unread. `--for-path` is the reverse lookup: pass the files you are about to change and get back the notes citing them — one entry per note (title and the first line of its decision), newest first, capped at 10 (`--limit N`, `0` for all). Archived notes are counted but listed only with `--include-archived`, since they are history rather than current locks. Wire it where edits start — a repo rule ("run `--for-path` on changed files before editing"), a pre-commit hook printing citing notes, or both — because a reminder that runs without anyone remembering it is worth more than a ritual that depends on recall. For repos whose tests list themselves (`cargo test -- --list`, `pytest --collect-only`), a CI step can intersect `--dump-anchors` output with the real list to catch a renamed test that survives as an orphan substring.
 
-The gate verifies notes that exist; it cannot see fixes that never got one. `--audit-commits [N]` closes that gap from the history side: it flags recent commits whose message looks like a fix and that touched code but added neither a note nor a test file. It is a report, not a gate — run it on a schedule or after a bug-fixing session and treat flagged commits as candidates for retroactive notes.
+The gate verifies notes that exist; it cannot see fixes that never got one. `--audit-commits [N]` closes that gap from the history side: it flags recent commits whose message looks like a fix and that touched code but added neither a note nor a test file. A fix that ships a regression test is already covered by that test — do not add a note just to quiet this report. It is a report, not a gate — run it on a schedule or after a bug-fixing session and treat flagged commits as candidates for retroactive notes.
 
 ## When to write a postmortem
 
