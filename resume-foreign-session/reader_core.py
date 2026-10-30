@@ -704,9 +704,27 @@ class _SqliteReadonlyContext:
         self._connection.close()
 
 
+def _sqlite_readonly_uri(path: Path) -> str:
+    """Build a read-only URI for a possibly-live WAL-mode store.
+
+    Some harnesses (zcode 0.17+) checkpoint the WAL down to an empty file but
+    leave a stale ``-shm`` index behind. A read-only connection then fails with
+    "disk I/O error" because it cannot rebuild the shared-memory index. When
+    the WAL is empty every committed transaction already lives in the main
+    file, so ``immutable=1`` reads the complete database without touching the
+    index. A non-empty WAL keeps the normal ``mode=ro`` path, which sees the
+    frames the harness is still writing.
+    """
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    wal = Path(str(path) + "-wal")
+    if not (wal.is_file() and wal.stat().st_size > 0):
+        uri += "&immutable=1"
+    return uri
+
+
 def _open_sqlite_readonly(path: Path) -> _SqliteReadonlyContext:
     try:
-        database = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        database = sqlite3.connect(_sqlite_readonly_uri(path), uri=True)
         database.execute("PRAGMA query_only = ON")
         return _SqliteReadonlyContext(database)
     except (OSError, sqlite3.Error) as exc:

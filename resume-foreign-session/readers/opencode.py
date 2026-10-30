@@ -169,9 +169,15 @@ def _read_opencode_schema_session(
                     named_agent = message.get("agent")
                     if isinstance(named_agent, str) and named_agent:
                         message_agent = named_agent
-                    named_model = message.get("modelID")
+                    named_model = message.get("modelID") or message.get("modelId")
                     if isinstance(named_model, str) and named_model:
                         message_model = named_model
+                    else:
+                        selection = message.get("modelSelection")
+                        if isinstance(selection, dict):
+                            selected = selection.get("modelId")
+                            if isinstance(selected, str) and selected:
+                                message_model = selected
                 texts: list[str] = []
                 calls: list[dict[str, Any]] = []
                 results: list[dict[str, Any]] = []
@@ -276,12 +282,19 @@ def _discover_opencode_schema(
             with _open_sqlite_readonly(database_path) as database:
                 columns = _table_columns(database, "session")
                 optional = [
-                    name for name in ("agent", "model", "task_type") if name in columns
+                    name
+                    for name in ("agent", "model", "task_type", "parent_id")
+                    if name in columns
                 ]
+                where = "COALESCE(time_archived, 0) = 0"
+                if "time_deleted" in columns:
+                    where += " AND COALESCE(time_deleted, 0) = 0"
+                if "parent_id" in columns:
+                    where += " AND parent_id IS NULL"
                 rows = database.execute(
                     "SELECT id, directory, title, time_created, time_updated"
                     + "".join(f", {name}" for name in optional)
-                    + " FROM session WHERE COALESCE(time_archived, 0) = 0 "
+                    + f" FROM session WHERE {where} "
                     "ORDER BY time_updated DESC"
                 ).fetchall()
         except (ReaderError, sqlite3.Error):

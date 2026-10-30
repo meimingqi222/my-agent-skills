@@ -24,7 +24,12 @@ from readers.cursor import read_cursor_session
 from readers.devin import read_devin_cli_session, read_devin_next_session
 from readers.grok import read_grok_session
 from readers.maka import read_maka_session
-from readers.opencode import read_opencode_session, read_opencode2_session, read_zcode_session
+from readers.opencode import (
+    _discover_opencode_schema,
+    read_opencode_session,
+    read_opencode2_session,
+    read_zcode_session,
+)
 from readers.pi import read_pi_session
 from readers.dsh import read_dsh_session
 from readers.qoder import read_qoder_session
@@ -318,6 +323,84 @@ class TestSessionReaderSuite(unittest.TestCase):
             self.assertEqual(len(res_z["turns"]), 2)
         finally:
             gc.collect()
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_zcode_latest_schema_model_and_subagent_filter(self):
+        """zcode 0.17 drops session.model, names the field modelId, and marks children."""
+        td = tempfile.mkdtemp()
+        try:
+            db_path = Path(td) / "zcode.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, "
+                "time_created INTEGER, time_updated INTEGER, time_archived INTEGER, "
+                "time_deleted INTEGER, task_type TEXT, parent_id TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO session VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+                [
+                    ("ses_main", td, "Main", 1000, 3000, "interactive", None),
+                    ("ses_child", td, "Child", 1000, 4000, "workflow_child", "ses_main"),
+                    ("ses_deleted", td, "Deleted", 1000, 5000, "interactive", None),
+                ],
+            )
+            conn.execute("UPDATE session SET time_deleted = 6000 WHERE id = 'ses_deleted'")
+            conn.execute(
+                "INSERT INTO message VALUES ('m1', 'ses_main', 1000, ?)",
+                (json.dumps({"role": "user"}),),
+            )
+            conn.execute(
+                "INSERT INTO part VALUES ('p1', 'm1', 'ses_main', 1000, ?)",
+                (json.dumps({"type": "text", "text": "fix it"}),),
+            )
+            conn.execute(
+                "INSERT INTO message VALUES ('m2', 'ses_main', 2000, ?)",
+                (json.dumps({"role": "assistant", "modelId": "GLM-5.3-Flash", "agent": "zcode-agent"}),),
+            )
+            conn.execute(
+                "INSERT INTO part VALUES ('p2', 'm2', 'ses_main', 2000, ?)",
+                (json.dumps({"type": "text", "text": "done"}),),
+            )
+            conn.commit()
+            conn.close()
+
+            res = read_zcode_session(db_path, "ses_main")
+            self.assertEqual(res["model"], "GLM-5.3-Flash")
+            self.assertEqual(res["agent"], "zcode-agent")
+            self.assertEqual(len(res["turns"]), 2)
+
+            listed = _discover_opencode_schema([db_path], "zcode", "zcode-cli", None, 0)
+            self.assertEqual([row["session_id"] for row in listed], ["ses_main"])
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_readonly_uri_avoids_stale_wal_index(self):
+        """An empty WAL (checkpointed) must not make read-only opens depend on -shm."""
+        td = tempfile.mkdtemp()
+        try:
+            db_path = Path(td) / "store.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE session (id TEXT)")
+            conn.commit()
+            conn.close()
+
+            uri = rc._sqlite_readonly_uri(db_path)
+            self.assertIn("mode=ro", uri)
+            self.assertIn("immutable=1", uri)
+
+            Path(str(db_path) + "-wal").write_bytes(b"x" * 32)
+            uri = rc._sqlite_readonly_uri(db_path)
+            self.assertIn("mode=ro", uri)
+            self.assertNotIn("immutable=1", uri)
+        finally:
             import shutil
             shutil.rmtree(td, ignore_errors=True)
 
