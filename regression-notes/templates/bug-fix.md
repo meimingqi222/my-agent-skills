@@ -24,4 +24,6 @@ Status: implemented
 
 - `tests/...`
 
-Proved: <what you re-broke> → the test above failed as expected, then reverted.
+Proved: <what you re-broke> — command: <focused test command>; failure: <assertion, expected versus actual>; fixed/restored run: <result>.
+
+<Name the old revision or disabled guard above. Keep the observed evidence inline; do not paste the complete test log.>

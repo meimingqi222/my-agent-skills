@@ -548,6 +548,30 @@ class TestBindingChecks(unittest.TestCase):
         self.assertIn("anchor", r.stdout)
         self.assertIn("test_renamed_away", r.stdout)
 
+    def test_spaced_anchors_are_checked_instead_of_silently_skipped(self):
+        for anchor, present in [("keeps cache / 思考 separate", True),
+                                ("rejects stale totals", False)]:
+            with self.subTest(anchor=anchor), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "tests").mkdir()
+                (root / "tests/login.test.ts").write_text(
+                    'test("keeps cache / 思考 separate", () => {})\n', encoding="utf-8")
+                notes = root / "notes"
+                write_tree(notes, {"implemented/bug-fix/2026-09-08-login-retry-race.md":
+                                   self.note_with_verification(
+                                       f"Bound to `tests/login.test.ts::{anchor}`.\n\n"
+                                       "Command example: `python tests/not-a-binding.py`.\n\n"
+                                       "Proved: pre-fix assertion expected 60, received 0; fixed run passed.")})
+                r = subprocess.run(
+                    [sys.executable, str(SKILL_DIR / "scripts/verify-notes.py"),
+                     "--notes-dir", str(notes), "--repo-root", str(root),
+                     "--strict-anchors"], capture_output=True, text=True, encoding="utf-8")
+                if present:
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                else:
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn(f"anchor `{anchor}` not found", r.stdout)
+
     def test_anchor_absent_is_error_with_strict_anchors(self):
         bad = self.note_with_verification(
             "Bound to `tests/test_login.py::test_renamed_away`.\n\n"

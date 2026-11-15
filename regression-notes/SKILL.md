@@ -22,7 +22,7 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/verify-notes.py *), Bash(${CLAUD
 
 # Regression notes
 
-Version 0.7.0
+Version 0.8.0
 
 Use `python` or `py -3` when `python3` is unavailable (stock Windows).
 
@@ -60,6 +60,8 @@ The standing rule it writes, the hook, CI and packaging-script alternatives, and
 ## Locate the scripts
 
 The scripts live next to this file. Never glob for them first — resolve once, cheapest source first:
+
+**Amp:** use the base directory supplied when this skill is loaded and set `SCRIPTS="<skill-base-directory>/scripts"`. Managed skills live in revision-specific caches; do not search for a literal `regression-notes/` directory or hard-code a cache revision. The examples below are for other harnesses or a vendored copy.
 
 1. **Claude Code v2.1.64+** — the harness already expanded `${CLAUDE_SKILL_DIR}` to this skill's directory when it loaded this file. Use it directly and skip the rest:
 
@@ -199,13 +201,13 @@ Do not leave a partly replaced decision recorded only as an inline remark in the
 
 When code moves, renames, or deletes files referenced in an implemented note, update the note's paths and symbols in the same change — or delete the note when its subject is gone (git history keeps it). The verifier warns on missing test paths, unresolvable bare filenames, and dangling note references; you must catch stale module names, defaults, and prose claims it cannot see.
 
-`--bound-changes [--base REF]` is the change-time companion: it lists implemented notes whose bound test file changed in the current diff but that were not themselves touched. A note that follows its test is recording the new contract (update it); a note whose contract is retired must be archived or marked `Partly-superseded-by`. Run it over the same diff in CI or locally; it is advisory, so it surfaces the silent cases without blocking a merge.
+`--bound-changes [--base REF]` lists notes whose bound test file changed but that were not themselves touched. This file-level overlap prompts review, not a mandatory note edit. Update the note only when its decision, contract or binding changed; archive or supersede a retired decision. Unrelated test additions and formatting changes need no note change. Run it locally or in CI as an advisory check.
 
 `--metrics` makes note debt visible: volume by class, test files cited by more than one note, `bug-fix` notes whose verification names no `tests/` path, and how often the supersede path is used. A tree can pass the verifier while turning into a pile of one-incident notes; run this periodically and consolidate hot files into one contract note.
 
 ## Regression binding
 
-The note-to-test link is one-directional and reviewable: the note's `## Verification` section names the test path(s); the spec itself stays plain test code. Ship both in the same change — a note without a test is a wish, a test without a note is a mystery. `archived/` notes are frozen and never cited as authority for current behavior.
+The note-to-test link is one-directional and reviewable: the note's `## Verification` section names the test path(s); the spec itself stays plain test code. Ship a qualifying note and its regression test in the same change; routine tests do not need notes. `archived/` notes are frozen and never cited as authority for current behavior.
 
 To bind one exact test, write the path and an anchor separated by `::`:
 
@@ -213,7 +215,7 @@ To bind one exact test, write the path and an anchor separated by `::`:
 - `tests/test_login.py::test_retry_after_lockout`
 ```
 
-The anchor is checked as a plain substring of that file. That is the whole grammar: the verifier never parses the test language, so it works the same for `test_foo` (pytest), `TestFoo` (Go), `should foo` (JS), or a snapshot directory name. A token containing `::` is treated as a binding only when the part before the first `::` is an existing file, so C++ scope resolution (`std::filesystem`, `Class::Method`) is never mistaken for one — no language list required.
+The anchor is checked as a plain substring of that file. Spaces, Unicode and `/` are allowed in the single-line anchor, e.g. `tests/cache.test.ts::keeps cache / thinking separate`. The verifier never parses the test language, so the same grammar works for Python, Go and JavaScript test names. A token containing `::` is treated as a binding only when the part before the first `::` is an existing file, so C++ scope resolution (`std::filesystem`, `Class::Method`) is never mistaken for one — no language list required.
 
 Prefer the anchored form: a bare `tests/test_login.py` proves the file exists, not that the test does. If you cite a test by name anywhere in `## Verification` without an anchor, the verifier warns, because it cannot tell a renamed test from prose.
 
@@ -221,10 +223,14 @@ A guard only guards if the regression fails it, and the failure must land on the
 
 Two kinds of evidence count, and they share one record:
 
-- **Natural red** — a failure you actually observed: the test written before the fix (TDD), or the suite's real failure before the patch landed. This satisfies the proof outright; you do not owe a second manufactured run. The `Proved:` line must cite something checkable, e.g. `Proved: pre-fix run failed at <assertion>; output saved to <evidence-log>` — "it was red earlier" without a log or output is the self-report this line exists to kill.
-- **Manufactured red** — needed only when the test was written after the fix and has never been observed to fail. Keep it cheap and reversible: disable **one** guard, run only the bound test (focused, e.g. `cargo test --lib <name>`), save the failing output, restore the guard, then re-run the same focused test green — the restore-and-regreen is part of the ritual, not an option. One manufactured run may cover every test bound to the same guard; tests bound to different guards each need their own.
+- **Natural red** — an observed pre-fix assertion failure, from TDD or the real suite. Record it once; no second manufactured run is owed.
+- **Manufactured red** — only when a qualifying regression test was written after the fix and has never failed. Locally disable one guard, run the focused test, restore the guard and rerun it green. One run can cover tests of the same guard. Do not alter production or shared state to manufacture evidence.
 
-Record the red run in the `Proved:` line under `## Verification` (e.g. `Proved: disabled the latch → tests/test_login.py::test_retry_after_lockout failed as expected, then reverted; output saved to .agents/notes-evidence/login-retry-red.log`). Put evidence under a committed directory — a sibling of the notes tree (convention: `<notes>-evidence/`), since the notes tree itself accepts only `.md` — rather than a build output dir like `target/` that gets cleaned or gitignored. Backticked paths on `Proved:` lines are treated as evidence, not test targets: they never fail verification, but a missing evidence file warns, so a `Proved:` line whose proof evaporates on `cargo clean` stops passing silently. Assert against the world (re-run the command, re-read the file from outside), never against the agent's own output.
+Default to a short inline record under `## Verification`: the focused command, old revision (or disabled guard), observed failing assertion with expected/actual values, and the fixed/restored result. For example: `Proved: parent revision; command: python -m unittest tests.test_login; latch assertion expected 1, received 2; fixed run: 1 passed.` Record only results you actually observed. The bound test and reproduction steps matter more than the amount of captured output.
+
+Complete logs belong in ignored scratch storage, following the repository's scratch-directory convention, not in the commit. When an inline record cannot explain a failure, retain only the necessary sanitized output excerpt in a committed sibling such as `<notes>-evidence/`. Exclude unrelated passes, repeated dumps and environment details. Never commit credentials, account identifiers, real conversations, private hosts or personal paths. Existing evidence need not be bulk-deleted or git history rewritten.
+
+Backticked evidence paths on a `Proved:` line must resolve if cited; missing files produce a warning, not a required new log. Replace a disposable-log reference with the minimal inline record instead of committing the complete output to silence the warning. The verifier checks references, not whether an assertion truly failed; rerunning the test and reviewing the actual result remain necessary.
 
 Notes earn nothing sitting unread. `--for-path` is the reverse lookup: pass the files you are about to change and get back the notes citing them — one entry per note (title and the first line of its decision), newest first, capped at 10 (`--limit N`, `0` for all). Archived notes are counted but listed only with `--include-archived`, since they are history rather than current locks. Wire it where edits start — a repo rule ("run `--for-path` on changed files before editing"), a pre-commit hook printing citing notes, or both — because a reminder that runs without anyone remembering it is worth more than a ritual that depends on recall. For repos whose tests list themselves (`cargo test -- --list`, `pytest --collect-only`), a CI step can intersect `--dump-anchors` output with the real list to catch a renamed test that survives as an orphan substring.
 

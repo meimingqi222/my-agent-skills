@@ -141,6 +141,30 @@ class TestAuditCommits(unittest.TestCase):
 
 
 class TestMetrics(unittest.TestCase):
+    def test_spaced_bindings_survive_reports_and_reverse_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            anchor = "keeps cache / 思考 separate"
+            binding = f"tests/test_a.py::{anchor}"
+            repo.write("tests/test_a.py", f'# {anchor}\n')
+            note = ".agents/notes/implemented/bug-fix/2026-01-02-one.md"
+            repo.write(note, NOTE.replace("tests/test_a.py::test_retry", binding))
+            repo.commit("fix: preserve spaced bindings")
+            metrics = run("--notes-dir", ".agents/notes", "--metrics", cwd=repo.root)
+            self.assertEqual(metrics.returncode, 0, metrics.stderr)
+            self.assertIn("bug-fix notes without a tests/ path: 0", metrics.stdout)
+            dumped = run("--notes-dir", ".agents/notes", "--dump-anchors", cwd=repo.root)
+            self.assertEqual(dumped.returncode, 0, dumped.stderr)
+            self.assertIn(binding, dumped.stdout)
+            lookup = run("--notes-dir", ".agents/notes", "--for-path", "tests/test_a.py",
+                         cwd=repo.root)
+            self.assertIn("2026-01-02-one.md", lookup.stdout)
+            repo.write("tests/test_a.py", f'# {anchor}\n# unrelated test added\n')
+            changed = run("--notes-dir", ".agents/notes", "--bound-changes", cwd=repo.root)
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertIn("2026-01-02-one.md", changed.stdout)
+            self.assertIn("review", changed.stdout)
+
     def test_reports_hot_files_and_unbound_bug_fixes(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)

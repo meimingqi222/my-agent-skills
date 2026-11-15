@@ -12,7 +12,9 @@ The standing rule, so every agent session enforces the gate:
 ```markdown
 ## Regression notes
 
-A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `.agents/notes` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. One note per mechanism, not per incident: if a change updates a test that a note already binds, update that note or archive it with `Superseded-by`; record a deliberately changed requirement as `spec-change`, not another `bug-fix`. `new-note.py` refuses a duplicate owner unless `--allow-duplicate "<why>"` is explicit.
+A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `.agents/notes` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. One note per mechanism, not per incident. Update a note when its decision, contract or test binding changes; unrelated edits to the same test file need no note change. Archive a retired decision with `Superseded-by`; record a deliberately changed requirement as `spec-change`, not another `bug-fix`. `new-note.py` refuses a duplicate owner unless `--allow-duplicate "<why>"` is explicit.
+
+Keep verification evidence inline and minimal: the focused command, old revision or disabled guard, failing assertion (expected versus actual), and fixed result. Complete logs stay in ignored scratch storage; commit a sanitized excerpt only when the inline record cannot explain the failure.
 
 Before editing a file, run `verify-notes.py --notes-dir .agents/notes --for-path <paths>` and read the listed notes that bear on your change — the reverse lookup is what makes the notes tripwires instead of an archive.
 
@@ -90,7 +92,7 @@ Rules the verifier enforces:
 - `bug-fix` in `implemented/` or `archived/` requires `## Verification` with:
   - at least one backticked test path that exists (`--no-strict` degrades a missing target to a warning), and
   - a `Proved:` line recording that the regression test was seen to fail before the fix and to pass after; the line must not still carry the template placeholder.
-- `spec-change` records a deliberate requirement change and uses the generic skeleton: no `Proved:` line is required, but the test pinning the old behavior must change in the same commit and the old note must be archived or marked `Partly-superseded-by`. The verifier cannot enforce the intent; `--bound-changes` surfaces notes whose bound tests moved without them.
+- `spec-change` records a deliberate requirement change and uses the generic skeleton: no `Proved:` line is required, but the test pinning the old behavior must change in the same commit and the old note must be archived or marked `Partly-superseded-by`. The verifier cannot enforce the intent; `--bound-changes` reports file overlap for review, not a requirement to edit a still-accurate note.
 - Machine-absolute tokens — registry hives (`HKLM\...`, `HKEY_CURRENT_USER\...`), drive paths (`C:\...`), UNC/verbatim paths, POSIX roots, `%VAR%` paths, and `scheme://` URLs — are never test targets: a note citing them in prose is describing the world, not binding a test.
 - Supersede pointers resolve, are not self-references, and form no cycle (see above).
 - Note basenames must be unique across the whole tree: `Superseded-by` and note references address notes by basename, so `bug-fix/2026-01-01-x.md` and `feature/2026-01-01-x.md` side by side are an error.
@@ -103,6 +105,7 @@ Warnings (never errors — each is a heuristic, so it is advisory):
 - A cited `snake_case`/`Pascal_Case` identifier that appears in no test file the note cites — likely a renamed test. Disable with `--no-name-heuristic`.
 - A backticked bare source filename (`OldTests.cs`) that resolves nowhere under the repo. Disable with `--no-bare-resolution`. Date-prefixed note filenames are excluded here so one token never yields two warnings.
 - A backticked note filename that is not in the tree — a renamed or deleted note.
+- A missing evidence path on a `Proved:` line. Prefer replacing the path with the focused command, old revision, observed assertion and fixed result inline; a complete committed log is not required. See the evidence policy in `SKILL.md`.
 - A `path::anchor` whose anchor is missing from that file. Promote to an error with `--strict-anchors` once a repository's bindings are clean. A per-note `anchor` disable only silences the warning form, never the `--strict-anchors` error. `--dump-anchors` (and therefore the CI test-list intersection) skips `archived/` notes: they are sealed and frozen, so they cannot be edited to follow a renamed or retired test, and their history may legitimately name tests that were later removed.
 
 Keep the gate quiet without weakening it (all generic, all optional; errors always cover the whole tree):

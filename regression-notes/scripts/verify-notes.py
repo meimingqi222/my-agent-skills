@@ -136,8 +136,9 @@ BANNED_IMPLEMENTED_HEADINGS = re.compile(
     r"^## (?:Proposal\b|Plan\b|Migration plan\b|Acceptance criteria\b)", re.I
 )
 
-# Backticked path-like token that contains a directory separator.
-TEST_RE = re.compile(r"`([^`\s]*[/\\][^`\s]*)`")
+# Backticked path-like token; only the ::anchor may contain spaces, not prose
+# commands such as `python tests/test_login.py`. Anchors stay on one line.
+TEST_RE = re.compile(r"`([^`\s]*[/\\][^`\s]*(?:::[^`\r\n]+)?)`")
 PROVED_RE = re.compile(r"^Proved:\s*\S", re.M)
 
 # Tokens that are machine-absolute, never repo-relative: URI schemes,
@@ -549,9 +550,9 @@ def check_verification(path, ver, repo_root, strict, opts, bare_index,
     if evidence_missing:
         warnings.append(
             f"WARNING: {path}: `Proved:` cites evidence not present in the "
-            f"repo: {', '.join(evidence_missing)}; commit the red-run output "
-            f"somewhere durable (e.g. a `<notes>-evidence/` sibling of the "
-            f"notes tree) or record the natural-red source inline")
+            f"repo: {', '.join(evidence_missing)}; record the command, old revision, "
+            f"failing assertion and fixed result inline, or retain a minimal "
+            f"sanitized evidence excerpt (not the complete log)")
 
     missing = [t for t in targets
                if not (repo_root / t).exists() and t not in proved_tokens]
@@ -982,10 +983,9 @@ def bound_changes(notes, repo, base):
     """Advisory: notes whose bound test changed in this diff but that were not
     updated in it.
 
-    A note is the why; its bound test is the lock. When a change edits a test a
-    note binds, the note is either following the code (update it) or describing
-    a contract that no longer holds (archive/supersede it). Silence is how a
-    stale note keeps asserting a retired decision.
+    This file-level overlap is a review prompt, not proof of a stale note.
+    Update the note only if its decision, contract or binding changed; an
+    unrelated test addition or formatting change needs no note edit.
     """
     changed = get_changed_paths(repo, base, include_ignored=False)
     if changed is None:
@@ -1034,7 +1034,8 @@ def bound_changes(notes, repo, base):
 
     for rel, paths in stale:
         print(f"WARNING: {rel} binds {', '.join(paths)}, which changed versus "
-              f"{base}; update the note or mark it superseded")
+              f"{base}; review whether its contract or binding changed; "
+              f"leave unchanged if still accurate")
     print(f"{len(stale)} note(s) bind changed test(s); "
           f"{len(changed_tests)} test file(s) changed versus {base}")
     return 0

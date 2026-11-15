@@ -37,6 +37,8 @@ class TestInstall(unittest.TestCase):
             rule = (repo / "AGENTS.md").read_text()
             self.assertIn("## Regression notes", rule)
             self.assertIn("same uncommitted change", rule)
+            self.assertIn("unrelated edits to the same test file need no note change", rule)
+            self.assertIn("Complete logs stay in ignored scratch storage", rule)
             # The installed hook is a real gate: it runs and passes on the empty tree.
             run = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
