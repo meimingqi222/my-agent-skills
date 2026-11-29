@@ -218,6 +218,7 @@ class TestVerifyNotes(unittest.TestCase):
                 [sys.executable, str(SKILL_DIR / "scripts" / "new-note.py"),
                  "new-decision", "--class", "bug-fix", "--status", "implemented",
                  "--partly-supersedes", "2026-09-01-old-decision.md",
+                 "--allow-ungated", "test scaffold: the gate is not under test here",
                  "--notes-dir", str(notes)],
                 capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -781,6 +782,154 @@ class TestSupersedeChain(unittest.TestCase):
         })
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("blank", r.stdout)
+
+
+class TestCrossClassBindingsAndHotFiles(unittest.TestCase):
+    """Bindings are checked for every class, and a hot file is an error.
+
+    Both checks exist because the advisory --metrics report was ignored: test
+    lists outside `## Verification` rotted unseen, and four notes binding one
+    file made every edit to it read four notes.
+    """
+
+    ARCH = ("# Agent Note: Widget cache lives beside the store\n\n"
+            "Status: implemented\n\n"
+            "## Problem\n\nThe cache was rebuilt on every read.\n\n"
+            "## Decision\n\nKeep the cache beside the store.\n\n"
+            "## Alternatives considered\n\n**No cache.** Rejected: every read pays the store.\n\n"
+            "## Consequences\n\nReads are cheap; the cache must be invalidated on write.\n\n"
+            "## Bound tests\n\n")
+
+    def run_verifier(self, files, extra=None, repo_files=("tests/test_login.py",)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for f in repo_files:
+                p = root / f
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x", encoding="utf-8")
+            notes = root / "notes"
+            write_tree(notes, files)
+            return subprocess.run(
+                [sys.executable, str(SKILL_DIR / "scripts" / "verify-notes.py"),
+                 "--notes-dir", str(notes), "--repo-root", str(root)] + (extra or []),
+                capture_output=True, text=True)
+
+    def arch_note(self, binding, day="2026-09-08"):
+        return self.ARCH + f"- `{binding}`\n"
+
+    def test_non_bugfix_binding_target_checked(self):
+        """A dead binding in an architecture note is an error, not silence."""
+        note = self.arch_note("tests/test_gone.py::test_retry")
+        r = self.run_verifier(
+            {"implemented/architecture/2026-09-08-widget-cache.md": note})
+        self.assertNotEqual(r.returncode, 0)
+        # The message names the whole binding, not just the file: one note
+        # often bound several tests of a deleted file.
+        self.assertIn("binding target not found: `tests/test_gone.py::test_retry`",
+                      r.stdout)
+
+    def test_bugfix_binding_outside_verification_checked(self):
+        """A dead binding outside ## Verification rots as loudly as one in it."""
+        body = GOOD.replace(
+            "One in-flight retry at a time.",
+            "One in-flight retry at a time. Mirrored by "
+            "`tests/test_gone.py::test_retry`.")
+        r = self.run_verifier(
+            {"implemented/bug-fix/2026-09-08-login-retry-race.md": body})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("binding target not found: `tests/test_gone.py::test_retry`",
+                      r.stdout)
+
+    def test_non_bugfix_live_binding_passes(self):
+        note = self.arch_note("tests/test_login.py::test_retry")
+        r = self.run_verifier(
+            {"implemented/architecture/2026-09-08-widget-cache.md": note})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_non_bugfix_missing_anchor_warns_only(self):
+        """A live file whose anchor was renamed warns; it does not fail the gate."""
+        note = self.arch_note("tests/test_login.py::test_renamed_away")
+        r = self.run_verifier(
+            {"implemented/architecture/2026-09-08-widget-cache.md": note})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("anchor `test_renamed_away` not found", r.stdout)
+
+    def four_notes(self):
+        return {
+            f"implemented/architecture/2026-09-0{i}-widget-{i}.md":
+                self.arch_note("tests/test_login.py::test_retry", day=f"2026-09-0{i}")
+            for i in range(1, 5)
+        }
+
+    def test_hot_file_over_limit_errors(self):
+        r = self.run_verifier(self.four_notes())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tests/test_login.py: bound by 4 notes (limit 3)", r.stdout)
+        for i in range(1, 5):
+            self.assertIn(f"2026-09-0{i}-widget-{i}.md", r.stdout)
+        self.assertIn("consolidate them into one note per mechanism", r.stdout)
+
+    def test_mentions_do_not_count_toward_the_limit(self):
+        """A `Proved:` line naming the test runner is not a binding.
+
+        Four notes each running `./test -run ...` once made the gate fire on the
+        runner itself, where no consolidation applies. Each note here binds a
+        different file, so only the shared *mention* could trip the gate.
+        """
+        names = ["test_login", "test_a", "test_b", "test_c"]
+        files = {}
+        for i, name in enumerate(names, 1):
+            body = (self.ARCH
+                    + f"- `tests/{name}.py::test_retry`\n\n"
+                    + "Proved: ran `./test -run '^TestRetry$'`; red before, green after.\n")
+            files[f"implemented/architecture/2026-09-0{i}-widget-{i}.md"] = body
+        r = self.run_verifier(
+            files, repo_files=tuple(f"tests/{n}.py" for n in names))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_hot_file_at_limit_passes(self):
+        three = {k: v for k, v in list(self.four_notes().items())[:3]}
+        r = self.run_verifier(three)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_hot_file_disabled_with_zero(self):
+        r = self.run_verifier(self.four_notes(), extra=["--max-bindings", "0"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_hot_file_threshold_is_configurable(self):
+        two = {k: v for k, v in list(self.four_notes().items())[:2]}
+        r = self.run_verifier(two, extra=["--max-bindings", "1"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bound by 2 notes (limit 1)", r.stdout)
+
+    def test_proposed_notes_do_not_count_toward_the_limit(self):
+        """A proposal names tests that may not exist yet; it is not a lock."""
+        files = {}
+        for i in range(1, 5):
+            body = (self.ARCH
+                    .replace("Status: implemented", "Status: proposed")
+                    .replace("## Decision", "## Proposal")
+                    .replace("## Consequences", "## Acceptance criteria")
+                    + "\n## Risks\n\nA stale entry serves old data.\n")
+            files[f"proposed/architecture/2026-09-0{i}-widget-{i}.md"] = body
+        r = self.run_verifier(files)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_archived_notes_do_not_count_toward_the_limit(self):
+        """Archived notes are sealed history; they cannot be consolidated."""
+        files = {k: v for k, v in list(self.four_notes().items())[:3]}
+        files["archived/architecture/2026-09-05-widget-old.md"] = (
+            "# Agent Note: Widget cache lives beside the store\n\n"
+            "Status: implemented\n"
+            "Archived: 2026-09-06\n\n"
+            "## Problem\n\nThe cache was rebuilt on every read.\n\n"
+            "## Decision\n\nKeep the cache beside the store.\n\n"
+            "## Alternatives considered\n\n**No cache.** Rejected: every read pays the store.\n\n"
+            "## Consequences\n\nReads are cheap; the cache must be invalidated on write.\n\n"
+            "## Bound tests\n\n"
+            "- `tests/test_login.py::test_retry`\n")
+        r = self.run_verifier(files, extra=["--seal"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class TestFindNotes(unittest.TestCase):

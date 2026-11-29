@@ -47,7 +47,12 @@ TEMPLATES = HERE.parent / "templates"
 
 
 def load_verifier():
-    """Import the sibling verifier so CLASSES has a single definition."""
+    """Import the sibling verifier so CLASSES has a single definition.
+
+    Importing it also applies the verifier's force_utf8_output(): this script
+    writes note files and prints reasons, and a locale-encoded write would
+    make a note unreadable to the UTF-8 gate.
+    """
     path = HERE / "verify-notes.py"
     spec = importlib.util.spec_from_file_location("verify_notes", path)
     module = importlib.util.module_from_spec(spec)
@@ -56,7 +61,6 @@ def load_verifier():
 
 
 VERIFIER = load_verifier()
-
 
 def template_for(cls):
     """The skeleton for `cls`, falling back to the generic one."""
@@ -295,12 +299,16 @@ def main():
                          "until replaced with a real path). Write `path::anchor` to bind "
                          "one exact test.")
     ap.add_argument("--allow-duplicate", metavar="REASON", default="",
-                    help="create a sibling note even though existing notes already cite "
-                         "the same test file(s); REASON must say why (e.g. 'replaces "
-                         "2026-01-02-login.md'). Without this, the command refuses and "
-                         "points at the owner to update instead")
+                   help="create a sibling note even though existing notes already cite "
+                        "the same test file(s); REASON must say why (e.g. 'replaces "
+                        "2026-01-02-login.md'). Without this, the command refuses and "
+                        "points at the owner to update instead")
+    ap.add_argument("--allow-ungated", metavar="REASON", default="",
+                   help="allow --status implemented when nothing runs the "
+                        "verifier (no pre-commit hook, no CI job): a note in an "
+                        "ungated tree is never checked by anything")
     ap.add_argument("--reason", default="",
-                    help="required for --status rejected: why the proposal was declined")
+                   help="required for --status rejected: why the proposal was declined")
     ap.add_argument("--supersedes", default="",
                     help="successor note filename that fully replaces this note "
                          "(writes `Superseded-by:`, archived notes only)")
@@ -357,6 +365,9 @@ def main():
             ap.error("--test is not used for rejected notes")
     elif args.reason:
         ap.error("--reason is only valid with --status rejected")
+    if args.allow_ungated and args.status != "implemented":
+        ap.error("--allow-ungated is only valid with --status implemented: a "
+                 "proposal or a rejection claims nothing about being verified")
 
     if args.supersedes and args.partly:
         ap.error("--supersedes and --partly-supersedes are mutually exclusive")
@@ -392,6 +403,23 @@ def main():
             print(f"note: creating a sibling note on purpose: {reason}")
             for h in hits[:5]:
                 print(f"  owner: {h['rel']}: {h['title']}")
+
+    if args.status == "implemented":
+        # The gate's whole value is that something runs it. Scaffolding an
+        # implemented note into a tree nothing verifies writes a promise no
+        # runner will ever keep -- refuse unless the gap is deliberate.
+        wired, report = VERIFIER.gate_wired(Path(args.notes_dir),
+                                            Path(args.repo_root))
+        if not wired and not args.allow_ungated.strip():
+            ap.error(
+                "the gate is not wired in this repository, so an `implemented` "
+                "note would never be checked by anything:\n"
+                + "\n".join(f"  {line}" for line in report)
+                + "\nwire it with `new-note.py --install` (or a CI job), or pass "
+                "--allow-ungated \"<why this tree is deliberately ungated>\"")
+        if not wired:
+            print(f"note: implemented note in an ungated tree on purpose: "
+                  f"{args.allow_ungated.strip()}")
 
     text = template_for(args.cls).read_text(encoding="utf-8-sig")
 

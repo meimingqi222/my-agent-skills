@@ -67,8 +67,11 @@ class Repo:
         return run(VERIFY, "--notes-dir", str(self.notes), *args, cwd=self.root)
 
     def new_note(self, *args):
+        # A scratch tree has no gate and these tests are about other behaviours
+        # (duplicate guard, supersede chain); the gate requirement is asserted
+        # by test_install.TestImplementedNeedsGate instead.
         return run(NEW_NOTE, "--notes-dir", str(self.notes), "--repo-root", str(self.root),
-                   *args, cwd=self.root)
+                   "--allow-ungated", "test scaffold", *args, cwd=self.root)
 
 
 class TestForPath(unittest.TestCase):

@@ -2,6 +2,7 @@
 one step, is idempotent, never edits a foreign hook, and leaves a hook that runs."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,13 @@ class TestInstall(unittest.TestCase):
             self.assertIn("unrelated edits to the same test file need no note change", rule)
             self.assertIn("Complete logs stay in ignored scratch storage", rule)
             # The installed hook is a real gate: it runs and passes on the empty tree.
-            run = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True, text=True)
+            # Executing a `#!/bin/sh` hook needs a POSIX shell on PATH; without
+            # one (a bare Windows box) the hook's *content* is still asserted
+            # above, so skip the run rather than failing the suite.
+            if shutil.which("sh") is None:
+                self.skipTest("no POSIX shell on PATH to execute the hook")
+            run = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True,
+                                 text=True, encoding="utf-8")
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_idempotent(self):
@@ -86,6 +93,79 @@ class TestInstall(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--dry-run is only valid with --install", r.stderr)
+
+
+class TestImplementedNeedsGate(unittest.TestCase):
+    """`--status implemented` refuses when nothing runs the verifier.
+
+    SKILL.md is explicit -- "You have not installed this skill until you can
+    name the command that runs the verifier without an agent deciding to" --
+    and this is that sentence enforced at the one moment it matters: a note
+    marked implemented in an ungated tree is a promise no runner will keep.
+    """
+
+    def new_note(self, repo, *extra):
+        return subprocess.run(
+            [sys.executable, str(NEW_NOTE), "--repo-root", str(repo),
+             "--notes-dir", str(repo / ".agents" / "notes"), *extra],
+            capture_output=True, text=True, encoding="utf-8")
+
+    def install_gate(self, repo):
+        return subprocess.run(
+            [sys.executable, str(NEW_NOTE), "--install", "--repo-root", str(repo),
+             "--notes-dir", str(repo / ".agents" / "notes")],
+            capture_output=True, text=True, encoding="utf-8")
+
+    def test_implemented_refuses_without_a_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(Path(tmp))
+            r = self.new_note(repo, "--status", "implemented",
+                              "--class", "architecture", "probe")
+            self.assertNotEqual(r.returncode, 0)
+            # ap.error() writes to stderr and exits 2.
+            self.assertIn("gate is not wired", r.stderr)
+            self.assertIn("pre-commit hook: MISSING", r.stderr)
+            self.assertIn("--allow-ungated", r.stderr)
+            self.assertFalse((repo / ".agents" / "notes" / "implemented").exists())
+
+    def test_implemented_allowed_with_an_explicit_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(Path(tmp))
+            r = self.new_note(repo, "--status", "implemented",
+                              "--class", "architecture",
+                              "--allow-ungated", "probe: deliberately unwired",
+                              "probe")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("ungated tree on purpose", r.stdout)
+            self.assertTrue((repo / ".agents" / "notes" / "implemented"
+                             / "architecture").is_dir())
+
+    def test_proposed_needs_no_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(Path(tmp))
+            r = self.new_note(repo, "--status", "proposed",
+                              "--class", "architecture", "probe")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_allow_ungated_is_rejected_for_non_implemented(self):
+        """The escape hatch only makes sense where the gate is enforced."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(Path(tmp))
+            r = self.new_note(repo, "--status", "proposed",
+                              "--class", "architecture",
+                              "--allow-ungated", "not needed here", "probe")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--allow-ungated is only valid with --status implemented",
+                          r.stderr)
+
+    def test_implemented_ok_once_the_gate_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = git_repo(Path(tmp))
+            installed = self.install_gate(repo)
+            self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+            r = self.new_note(repo, "--status", "implemented",
+                              "--class", "architecture", "probe")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

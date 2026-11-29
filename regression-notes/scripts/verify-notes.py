@@ -105,6 +105,30 @@ from collections import Counter
 from pathlib import Path
 
 
+def force_utf8_output():
+    """Make stdout/stderr UTF-8 on every platform.
+
+    A redirected child process on Windows encodes with the locale codepage, so
+    a single non-ASCII byte in a message (an em dash, a CJK comment) reaches a
+    UTF-8 reader as invalid bytes. Every consumer that decodes as UTF-8 then
+    fails: this skill's own tests die in the subprocess reader thread and see
+    `stdout=None`, a CI log mojibakes, a pre-commit hook piping to a file
+    breaks. Reconfiguring makes the encoding a property of the tool instead of
+    a property of the machine that happens to run it.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except (ValueError, OSError):
+            pass
+
+
+force_utf8_output()
+
+
 def latest_civil_date():
     """Date-only records may have been authored anywhere, including UTC+14."""
     easternmost = datetime.timezone(datetime.timedelta(hours=14))
@@ -491,6 +515,58 @@ def load_manifest(notes):
     return data if isinstance(data, dict) else None
 
 
+def check_bound_tokens(path, text, repo_root, strict, opts, disables,
+                        file_cache=None):
+    """Check every `path::anchor` binding in `text`, whatever section holds it.
+
+    Bindings rot wherever they live: a `## Verification` list, a `## Bound
+    tests` list, a sentence in `## Decision`. Until this check existed only
+    bug-fix `## Verification` was inspected, so every other class's list rotted
+    unseen -- a package move left notes naming files that no longer existed.
+    Only the explicit `path::anchor` form is a binding; a bare backticked path
+    in prose stays a reference. A test that died with its feature is demoted to
+    prose in the same change, because a binding must name a test that exists.
+    """
+    errors, warnings = [], []
+    if file_cache is None:
+        file_cache = {}
+
+    def cached_text(rel):
+        if rel not in file_cache:
+            file_cache[rel] = read_text_safe(repo_root / rel)
+        return file_cache[rel]
+
+    anchor_disabled = "anchor" in disables or "all" in disables
+    seen = set()
+    for token in TEST_RE.findall(text):
+        left, sep, right = token.strip().partition(ANCHOR_SEP)
+        if not sep or not right:
+            continue
+        left, right = left.strip(), right.strip()
+        if (left, right) in seen:
+            continue
+        seen.add((left, right))
+        if not (repo_root / left).is_file():
+            # Name the whole binding, not just the file: one note often bound
+            # several tests of a deleted file, and identical per-file lines
+            # hide which anchor went with which.
+            msg = f"{path}: binding target not found: `{left}::{right}`"
+            if strict:
+                errors.append("ERROR: " + msg)
+            else:
+                warnings.append("WARNING: " + msg)
+            continue
+        if right not in cached_text(left):
+            msg = f"{path}: anchor `{right}` not found in `{left}`"
+            if opts.strict_anchors:
+                # Errors are never suppressible: a per-note `anchor` disable
+                # only silences the warning form.
+                errors.append("ERROR: " + msg)
+            elif not anchor_disabled:
+                warnings.append("WARNING: " + msg)
+    return errors, warnings
+
+
 def check_verification(path, ver, repo_root, strict, opts, bare_index,
                        disables=frozenset(), file_cache=None):
     """Validate a `## Verification` section. Returns (errors, warnings)."""
@@ -664,17 +740,31 @@ def check_file(path, lifecycle, cls, repo_root, strict, opts, bare_index,
             f"what still holds and what no longer does"
         )
 
-    if cls == "bug-fix" and lifecycle in ("implemented", "archived"):
-        if "Verification" not in h2s:
-            errors.append(f"{path}: bug-fix notes require `## Verification`")
-        else:
-            body = "\n".join(prose)
-            ver = body.split("## Verification", 1)[1]
-            ver = re.split(r"^## ", ver, maxsplit=1, flags=re.M)[0]
-            e, w = check_verification(path, ver, repo_root, strict, opts, bare_index,
-                                      disables, file_cache)
-            errors.extend(e)
-            warnings.extend(w)
+    if lifecycle in ("implemented", "archived"):
+        # Bindings are checked wherever they appear, for every class. A
+        # proposal may name tests that do not exist yet, so only shipped notes
+        # are checked.
+        body = "\n".join(prose)
+        outside = body
+        if cls == "bug-fix":
+            if "Verification" not in h2s:
+                errors.append(f"{path}: bug-fix notes require `## Verification`")
+            else:
+                # check_verification owns the ## Verification section (its
+                # targets, the Proved: line, the heuristics); `outside` is the
+                # rest of the prose, so a binding in ## Consequences rots as
+                # loudly as one in the list.
+                head, _sep, tail = body.partition("## Verification")
+                ver = re.split(r"^## ", tail, maxsplit=1, flags=re.M)[0]
+                outside = head + tail[len(ver):]
+                e, w = check_verification(path, ver, repo_root, strict, opts,
+                                          bare_index, disables, file_cache)
+                errors.extend(e)
+                warnings.extend(w)
+        e, w = check_bound_tokens(path, outside, repo_root, strict, opts,
+                                  disables, file_cache)
+        errors.extend(e)
+        warnings.extend(w)
 
     if note_names is not None and "note-ref" not in disables and "all" not in disables:
         for ref in sorted(set(NOTE_REF_RE.findall(text))):
@@ -979,6 +1069,67 @@ def metrics(notes):
     return 0
 
 
+def hot_bindings(notes, limit):
+    """Error when more than `limit` live notes bind the same test file.
+
+    `--metrics` has always reported which files many notes cite; nothing ever
+    acted on it, and the report is advisory by design. This turns the hottest
+    number into a gate: a file bound by four notes makes every edit to it read
+    four notes, which is exactly how a corpus becomes the pile of one-incident
+    notes nobody reads. Crossing the threshold is an error, not a warning,
+    because the fix is a decision (consolidate under the mechanism note), not
+    a cleanup. Only `implemented/` notes count: a proposal names tests that may
+    not exist yet, a rejected note never shipped, and an archived note is
+    sealed history that cannot be edited to follow a consolidation.
+
+    Only a `path::anchor` binding counts. A bare mention -- `./test -run ...`
+    in a `Proved:` line, a path named in prose -- is not a lock on that file:
+    no consolidation can remove it, so counting mentions made the gate fire on
+    the test *runner* (which nearly every note's Proved line names) and on
+    prose, where the gate's remedy does not apply. The reading cost of a
+    mention is what `--for-path` reports; this gate is about bindings.
+    """
+    if limit <= 0:
+        return []
+    bound = {}
+    for top in sorted(p for p in notes.iterdir()
+                      if p.is_dir() and p.name in LIFECYCLES):
+        # Only shipped notes are locks. A proposal names tests that may not
+        # exist yet and a rejected one never shipped; counting either would
+        # make an idea look like an obligation. Archived notes are sealed
+        # history and cannot be consolidated, so they never count either.
+        if top.name != "implemented":
+            continue
+        for second in sorted(p for p in top.iterdir()
+                             if p.is_dir() and p.name in CLASSES):
+            for md in sorted(second.glob("*.md")):
+                if md.name.endswith(".zh.md") or md.name in SKIP_NAMES:
+                    continue
+                text = "\n".join(strip_fences(read_text_safe(md)))
+                rel = md.relative_to(notes).as_posix()
+                seen = set()
+                for token in TEST_RE.findall(text):
+                    left, sep, right = token.strip().partition(ANCHOR_SEP)
+                    if not sep or not right:
+                        continue  # a mention, not a binding
+                    left = left.strip()
+                    if left in seen or not TESTY_RE.search(left):
+                        continue
+                    seen.add(left)
+                    bound.setdefault(left, set()).add(rel)
+    errors = []
+    for path in sorted(bound):
+        citing = sorted(bound[path])
+        if len(citing) > limit:
+            errors.append(
+                f"{path}: bound by {len(citing)} notes (limit {limit}): "
+                + ", ".join(citing)
+                + "; consolidate them into one note per mechanism "
+                  "(`new-note.py --archive OLD.md --successor NEW.md`), or pass "
+                  "--max-bindings N if the sharing is deliberate")
+    return errors
+
+
 def bound_changes(notes, repo, base):
     """Advisory: notes whose bound test changed in this diff but that were not
     updated in it.
@@ -1147,26 +1298,27 @@ def audit_commits(notes, repo, limit):
     return 0
 
 
-def check_install(notes, repo):
-    """Read-only wiring self-check: the tree exists and some runner invokes it.
+def gate_wired(notes, repo):
+    """Detect whether anything runs the verifier. Returns (wired, report).
 
-    A packaging/release-script wiring cannot be detected generically, so the
-    gate counts a pre-commit hook or a CI config that mentions verify-notes.
-    Prints one line per check plus a verdict; returns 0 only when installed.
+    Detection is separated from printing so `new-note.py` can refuse to mark a
+    note `implemented` in a repository where nothing runs the gate: a note in
+    an ungated tree is a note nobody will ever be reminded to read.
     """
+    report = []
     wired = True
 
     if notes.is_dir():
-        print(f"notes dir: OK ({notes})")
+        report.append(f"notes dir: OK ({notes})")
     else:
-        print(f"notes dir: MISSING ({notes}) -- create it with a one-line "
-              f"README.md so the gate has a tree on a fresh clone")
+        report.append(f"notes dir: MISSING ({notes}) -- create it with a one-line "
+                      f"README.md so the gate has a tree on a fresh clone")
         wired = False
 
     hook_ok = False
     # Check the default location plus `.githooks/`, the conventional tracked
     # hooks dir for repos that wire `core.hooksPath`. A hook counts as a gate
-    # only when some line invokes the verifier without a query-mode flag —
+    # only when some line invokes the verifier without a query-mode flag --
     # a hook that merely prints `--for-path` reminders is a reminder, not a
     # gate, and must not satisfy the install check.
     QUERY_FLAGS = ("--for-path", "--find", "--dump-anchors",
@@ -1175,16 +1327,16 @@ def check_install(notes, repo):
     for hook in (repo / ".git" / "hooks" / "pre-commit",
                  repo / ".githooks" / "pre-commit"):
         try:
-            lines = hook.read_text(
+            hook_lines = hook.read_text(
                 encoding="utf-8-sig", errors="ignore").splitlines()
         except OSError:
             continue
-        for line in lines:
+        for line in hook_lines:
             if ("verify-notes" in line and "--notes-dir" in line
                     and not any(f in line for f in QUERY_FLAGS)):
                 hook_ok = True
-    print(f"pre-commit hook: {'OK' if hook_ok else 'MISSING'} "
-          f"(.git/hooks or .githooks; query-only invocations do not count)")
+    report.append(f"pre-commit hook: {'OK' if hook_ok else 'MISSING'} "
+                  f"(.git/hooks or .githooks; query-only invocations do not count)")
 
     ci_hits = []
     workflows = repo / ".github" / "workflows"
@@ -1203,12 +1355,13 @@ def check_install(notes, repo):
                 ci_hits.append(candidate)
         except OSError:
             continue
-    print(f"CI config: {', '.join(ci_hits) if ci_hits else 'NOT FOUND'} "
-          f"(a packaging-script wiring cannot be auto-detected)")
+    report.append(f"CI config: {', '.join(ci_hits) if ci_hits else 'NOT FOUND'} "
+                  f"(a packaging-script wiring cannot be auto-detected)")
 
     # Agent-facing docs: the gate can be perfectly wired and still useless when
-    # no standing doc tells agents the tree exists. Advisory only — a missing
-    # pointer is a discoverability gap, not a broken gate.
+    # no standing doc tells agents the tree exists. Advisory only -- a missing
+    # pointer is a discoverability gap, not a broken gate, so it never changes
+    # the verdict.
     try:
         doc_rel = notes.resolve().relative_to(repo.resolve()).as_posix()
     except (OSError, ValueError):
@@ -1225,17 +1378,29 @@ def check_install(notes, repo):
             doc_hit = candidate
             break
     if doc_hit:
-        print(f"agent doc pointer: OK ({doc_hit} mentions {doc_rel})")
+        report.append(f"agent doc pointer: OK ({doc_hit} mentions {doc_rel})")
     else:
-        print(f"agent doc pointer: MISSING — no AGENTS.md/CLAUDE.md/README.md "
-              f"(or docs/GOAL.md, docs/HANDOFF.md) mentions `{doc_rel}`; agents "
-              f"will never know the notes exist. Add the standing rule plus the "
-              f"`--for-path` reverse lookup (see SKILL.md 'Installing into a "
-              f"repository'); pointers only, never copied decision content")
+        report.append(f"agent doc pointer: MISSING -- no AGENTS.md/CLAUDE.md/README.md "
+                      f"(or docs/GOAL.md, docs/HANDOFF.md) mentions `{doc_rel}`; agents "
+                      f"will never know the notes exist. Add the standing rule plus the "
+                      f"`--for-path` reverse lookup (see SKILL.md 'Installing into a "
+                      f"repository'); pointers only, never copied decision content")
 
-    if wired and (hook_ok or ci_hits):
-        print(f"INSTALLED: {notes} is verified by "
-              f"{'the pre-commit hook' if hook_ok else 'CI'}")
+    return wired and (hook_ok or ci_hits), report
+
+
+def check_install(notes, repo):
+    """Read-only wiring self-check: the tree exists and some runner invokes it.
+
+    A packaging/release-script wiring cannot be detected generically, so the
+    gate counts a pre-commit hook or a CI config that mentions verify-notes.
+    Prints one line per check plus a verdict; returns 0 only when installed.
+    """
+    wired, report = gate_wired(notes, repo)
+    for line in report:
+        print(line)
+    if wired:
+        print(f"INSTALLED: {notes} is verified by a pre-commit hook or CI")
         return 0
     print("NOT INSTALLED: wire the gate with a pre-commit hook or a CI job "
           "(see SKILL.md 'Installing into a repository'), then re-run "
@@ -1357,6 +1522,16 @@ def main(argv=None):
         "--base",
         default=None,
         help="git ref for --changed-only or --bound-changes (default: HEAD)",
+    )
+    ap.add_argument(
+        "--max-bindings",
+        type=int,
+        default=3,
+        metavar="N",
+        help="error when more than N live notes bind the same test file "
+             "(default 3; 0 disables the check). Crossing it means the corpus "
+             "is accumulating one-incident notes around one mechanism; "
+             "consolidate, or raise the limit when the sharing is deliberate",
     )
     ap.add_argument(
         "--check-install",
@@ -1497,6 +1672,7 @@ def main(argv=None):
             )
 
     errors.extend(check_supersede_graph(collected, edges))
+    errors.extend(hot_bindings(notes, args.max_bindings))
 
     manifest = load_manifest(notes)
     if manifest is None:

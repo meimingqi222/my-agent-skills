@@ -55,7 +55,7 @@ python3 "$SCRIPTS/new-note.py" --install             # notes tree + pre-commit h
 
 The standing rule it writes, the hook, CI and packaging-script alternatives, and the two rules that keep the wiring cheap are in [references/gate-and-format.md](references/gate-and-format.md#wiring-the-gate-by-hand).
 
-**You have not installed this skill until you can name the command that runs the verifier without an agent deciding to.** If the answer is "the agent runs it when it remembers", the gate does not exist — that is the failure this skill was built to prevent.
+**You have not installed this skill until you can name the command that runs the verifier without an agent deciding to.** If the answer is "the agent runs it when it remembers", the gate does not exist — that is the failure this skill was built to prevent. Since the tooling can detect the difference, it now acts on it: `new-note.py --status implemented` refuses in a repository with no hook and no CI job, and prints the wiring report so the gap is visible at the moment it matters.
 
 ## Locate the scripts
 
@@ -115,6 +115,13 @@ python3 "$SCRIPTS/new-note.py" --status implemented --test tests/test_login.py l
 `--test` is repeatable and pre-fills `## Verification` with real test paths. Write `--test 'tests/test_login.py::test_retry_after_lockout'` to bind one exact test (see [Regression binding](#regression-binding)). Strict verification still fails until the test file exists and the `Proved:` line records the real red run in place of the template placeholder.
 
 `--class` accepts any class in the closed set below; non-`bug-fix` classes use `templates/generic.md` and carry no `## Verification` requirement.
+
+`--status implemented` **refuses when nothing runs the verifier** (no pre-commit
+hook, no CI job): a note in an ungated tree is never checked by anything, which
+is the failure the gate exists to prevent. It prints the wiring report and exits
+non-zero. `--allow-ungated "<why>"` is the explicit escape for a tree that is
+deliberately ungated (a scratch directory, a one-off audit). `--status proposed`
+and `rejected` are unaffected: a proposal claims nothing about being verified.
 
 A rejected proposal:
 
@@ -204,6 +211,13 @@ When code moves, renames, or deletes files referenced in an implemented note, up
 `--bound-changes [--base REF]` lists notes whose bound test file changed but that were not themselves touched. This file-level overlap prompts review, not a mandatory note edit. Update the note only when its decision, contract or binding changed; archive or supersede a retired decision. Unrelated test additions and formatting changes need no note change. Run it locally or in CI as an advisory check.
 
 `--metrics` makes note debt visible: volume by class, test files cited by more than one note, `bug-fix` notes whose verification names no `tests/` path, and how often the supersede path is used. A tree can pass the verifier while turning into a pile of one-incident notes; run this periodically and consolidate hot files into one contract note.
+
+Two of those numbers are now gates rather than reports, because the report alone changed nothing:
+
+- **Hot bindings.** `--max-bindings N` (default 3, `0` disables) errors when more than N *live* notes bind the same test file. A file bound by four notes makes every edit to it read four notes, which is how a corpus becomes unread. Crossing the limit is an error, not a warning, because the fix is a decision (consolidate under the mechanism note), not a cleanup. Archived notes never count: they are sealed history and cannot be consolidated.
+- **Bindings in every class.** A `path::anchor` binding is checked for existence and anchor presence wherever it appears — `## Verification` for `bug-fix`, `## Bound tests` / `## Regression coverage` for the other classes. Test lists outside `## Verification` rotted unseen for as long as the check only covered `bug-fix`; a package move left them naming files that no longer existed. A binding whose file is gone is an error; a binding whose anchor was renamed warns (error under `--strict-anchors`). When a test dies with its feature, demote the reference to prose — a binding must name a test that still exists.
+
+Both scripts write UTF-8 to stdout/stderr on every platform. A redirected child on Windows otherwise encodes with the locale codepage, so one non-ASCII byte breaks every UTF-8 consumer (the skill's own tests included, which used to die in the subprocess reader thread and report `stdout=None`).
 
 ## Regression binding
 
