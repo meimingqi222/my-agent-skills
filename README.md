@@ -83,15 +83,20 @@ boundary are in [`SKILL.md`](resume-foreign-session/SKILL.md).
 ### regression-notes
 
 ```bash
-python3 regression-notes/scripts/new-note.py --install                 # wire the gate into a repo
+python3 regression-notes/scripts/new-note.py --install                 # wire the consistency check
 python3 regression-notes/scripts/new-note.py --class bug-fix --status implemented --test tests/test_x.py my-fix
 python3 regression-notes/scripts/verify-notes.py --notes-dir .agents/notes
+python3 regression-notes/scripts/verify-notes.py --suggest              # non-blocking change review
+python3 regression-notes/scripts/verify-notes.py --stale                # notes bound to changed tests
 ```
 
 Tests are the default; a note (the why) is the exception, written only when a
-fix is a decision a later change could plausibly undo. `--for-path` lists the
-notes guarding a file before you edit it, capped so a hot file stays readable.
-When to write a note, binding grammar, archiving, and the gate are in
+future change could plausibly undo a non-obvious decision. Installation does not
+edit `AGENTS.md` or `CLAUDE.md`. The installed hook runs `--suggest --staged` and
+`--stale --staged` as non-blocking discovery before the verifier; CI can use the
+same three steps with an explicit base ref.
+`--for-path` remains an on-demand reverse lookup. When to write a note, binding
+grammar, archiving, and the consistency check are in
 [`SKILL.md`](regression-notes/SKILL.md).
 
 ### windows-window-ops

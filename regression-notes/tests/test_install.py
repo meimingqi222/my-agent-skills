@@ -1,5 +1,5 @@
-"""new-note.py --install: wires notes tree, pre-commit hook, and agent-doc rule in
-one step, is idempotent, never edits a foreign hook, and leaves a hook that runs."""
+"""new-note.py --install: wires the notes tree and pre-commit hook, is idempotent,
+never edits a foreign hook or agent instruction file, and leaves a hook that runs."""
 
 import os
 import shutil
@@ -34,12 +34,12 @@ class TestInstall(unittest.TestCase):
             self.assertTrue((repo / ".agents" / "notes" / "README.md").is_file())
             hook = repo / ".git" / "hooks" / "pre-commit"
             self.assertTrue(os.access(hook, os.X_OK))
-            self.assertIn('--notes-dir ".agents/notes"', hook.read_text())
-            rule = (repo / "AGENTS.md").read_text()
-            self.assertIn("## Regression notes", rule)
-            self.assertIn("same uncommitted change", rule)
-            self.assertIn("unrelated edits to the same test file need no note change", rule)
-            self.assertIn("Complete logs stay in ignored scratch storage", rule)
+            hook_text = hook.read_text()
+            self.assertIn('--notes-dir ".agents/notes"', hook_text)
+            self.assertIn("--suggest --staged", hook_text)
+            self.assertIn("--stale --staged", hook_text)
+            self.assertFalse((repo / "AGENTS.md").exists())
+            self.assertIn("agent docs: left unchanged", r.stdout)
             # The installed hook is a real gate: it runs and passes on the empty tree.
             # Executing a `#!/bin/sh` hook needs a POSIX shell on PATH; without
             # one (a bare Windows box) the hook's *content* is still asserted
@@ -49,6 +49,8 @@ class TestInstall(unittest.TestCase):
             run = subprocess.run(["sh", str(hook)], cwd=repo, capture_output=True,
                                  text=True, encoding="utf-8")
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("suggest:", run.stdout)
+            self.assertIn("bound-changes:", run.stdout + run.stderr)
 
     def test_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -56,17 +58,26 @@ class TestInstall(unittest.TestCase):
             self.install(repo)
             r = self.install(repo)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual((repo / "AGENTS.md").read_text().count("## Regression notes"), 1)
+            self.assertFalse((repo / "AGENTS.md").exists())
             self.assertIn("already", r.stdout)
 
-    def test_existing_claude_md_gets_rule_appended(self):
+    def test_existing_claude_md_is_left_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = git_repo(Path(tmp))
-            (repo / "CLAUDE.md").write_text("# Project\n\nExisting rules.\n", encoding="utf-8")
+            original = "# Project\n\nExisting rules.\n"
+            (repo / "CLAUDE.md").write_text(original, encoding="utf-8")
             self.install(repo)
-            text = (repo / "CLAUDE.md").read_text()
-            self.assertTrue(text.startswith("# Project\n\nExisting rules.\n\n## Regression notes"))
+            self.assertEqual((repo / "CLAUDE.md").read_text(), original)
             self.assertFalse((repo / "AGENTS.md").exists())
+
+    def test_non_git_install_prints_ci_discovery_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            r = self.install(repo)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--suggest", r.stdout)
+            self.assertIn("--stale", r.stdout)
+            self.assertIn("add these CI steps", r.stdout)
 
     def test_foreign_hook_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,14 +106,8 @@ class TestInstall(unittest.TestCase):
         self.assertIn("--dry-run is only valid with --install", r.stderr)
 
 
-class TestImplementedNeedsGate(unittest.TestCase):
-    """`--status implemented` refuses when nothing runs the verifier.
-
-    SKILL.md is explicit -- "You have not installed this skill until you can
-    name the command that runs the verifier without an agent deciding to" --
-    and this is that sentence enforced at the one moment it matters: a note
-    marked implemented in an ungated tree is a promise no runner will keep.
-    """
+class TestImplementedWarnsWithoutGate(unittest.TestCase):
+    """An ungated tree warns but still accepts a useful implemented note."""
 
     def new_note(self, repo, *extra):
         return subprocess.run(
@@ -116,17 +121,15 @@ class TestImplementedNeedsGate(unittest.TestCase):
              "--notes-dir", str(repo / ".agents" / "notes")],
             capture_output=True, text=True, encoding="utf-8")
 
-    def test_implemented_refuses_without_a_gate(self):
+    def test_implemented_warns_without_a_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = git_repo(Path(tmp))
             r = self.new_note(repo, "--status", "implemented",
                               "--class", "architecture", "probe")
-            self.assertNotEqual(r.returncode, 0)
-            # ap.error() writes to stderr and exits 2.
-            self.assertIn("gate is not wired", r.stderr)
-            self.assertIn("pre-commit hook: MISSING", r.stderr)
-            self.assertIn("--allow-ungated", r.stderr)
-            self.assertFalse((repo / ".agents" / "notes" / "implemented").exists())
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("WARNING", r.stderr)
+            self.assertIn("not wired", r.stderr)
+            self.assertTrue((repo / ".agents" / "notes" / "implemented").exists())
 
     def test_implemented_allowed_with_an_explicit_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,7 +139,7 @@ class TestImplementedNeedsGate(unittest.TestCase):
                               "--allow-ungated", "probe: deliberately unwired",
                               "probe")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("ungated tree on purpose", r.stdout)
+            self.assertIn("WARNING", r.stderr)
             self.assertTrue((repo / ".agents" / "notes" / "implemented"
                              / "architecture").is_dir())
 

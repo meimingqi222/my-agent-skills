@@ -67,11 +67,10 @@ class TestVerifyNotes(unittest.TestCase):
         r = self.run_verifier({"implemented/bug-fix/2026-09-08-login-retry-race.md": GOOD})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_missing_alternatives_fails(self):
+    def test_missing_alternatives_passes(self):
         bad = GOOD.replace("## Alternatives considered", "## Notes")
         r = self.run_verifier({"implemented/bug-fix/2026-09-08-login-retry-race.md": bad})
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("Alternatives considered", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_status_mismatch_fails(self):
         bad = GOOD.replace("Status: implemented", "Status: proposed")
@@ -92,12 +91,12 @@ class TestVerifyNotes(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("WARNING", r.stdout)
 
-    def test_missing_proved_line_fails(self):
+    def test_missing_proved_line_warns_but_passes(self):
         bad = GOOD.replace(
             "Proved: temporarily disabled the latch → the test above failed as expected, then reverted.\n",
             "")
         r = self.run_verifier({"implemented/bug-fix/2026-09-08-login-retry-race.md": bad})
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Proved", r.stdout)
 
     def test_missing_notes_dir_fails(self):
@@ -263,9 +262,9 @@ class TestVerifyNotes(unittest.TestCase):
                 [sys.executable, str(SKILL_DIR / "scripts" / "verify-notes.py"),
                  "--notes-dir", str(notes), "--repo-root", str(root), "--seal"],
                 capture_output=True, text=True)
-            # The scaffold's Proved: placeholder is still there, so the note is
-            # expected to fail on that alone -- not on a duplicated header line.
-            self.assertIn("placeholder", r.stdout)
+            # The scaffold still names a placeholder test target; the header
+            # lines themselves must remain singular.
+            self.assertIn("verification target(s) not found", r.stdout)
             self.assertNotIn("must be blank", r.stdout)
 
     def test_new_note_supersedes_and_partly_are_exclusive(self):
@@ -861,8 +860,12 @@ class TestCrossClassBindingsAndHotFiles(unittest.TestCase):
             for i in range(1, 5)
         }
 
-    def test_hot_file_over_limit_errors(self):
+    def test_hot_file_is_advisory_by_default(self):
         r = self.run_verifier(self.four_notes())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_hot_file_over_limit_errors_when_opted_in(self):
+        r = self.run_verifier(self.four_notes(), extra=["--max-bindings", "3"])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("tests/test_login.py: bound by 4 notes (limit 3)", r.stdout)
         for i in range(1, 5):
@@ -1386,6 +1389,49 @@ class TestArchiveFlow(unittest.TestCase):
             missing = run()
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("NOT INSTALLED", missing.stdout)
+
+    def test_check_install_ci_query_only_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            notes = root / "notes"
+            write_tree(notes, {
+                "implemented/bug-fix/2026-09-08-login-retry-race.md": GOOD})
+            workflow = root / ".github" / "workflows" / "ci.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n  test:\n    steps:\n"
+                "      - name: Suggest\n"
+                "        run: >-\n"
+                "          python3 regression-notes/scripts/verify-notes.py "
+                "--notes-dir .agents/notes\n"
+                "          --suggest\n", encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(SKILL_DIR / "scripts" / "verify-notes.py"),
+                 "--notes-dir", str(notes), "--repo-root", str(root),
+                 "--check-install"], capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("NOT INSTALLED", r.stdout)
+
+    def test_check_install_ci_verifier_is_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            notes = root / "notes"
+            write_tree(notes, {
+                "implemented/bug-fix/2026-09-08-login-retry-race.md": GOOD})
+            workflow = root / ".github" / "workflows" / "ci.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n  test:\n    steps:\n"
+                "      - name: Verify\n"
+                "        run: |\n"
+                "          python3 regression-notes/scripts/verify-notes.py "
+                "--notes-dir .agents/notes\n", encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(SKILL_DIR / "scripts" / "verify-notes.py"),
+                 "--notes-dir", str(notes), "--repo-root", str(root),
+                 "--check-install"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("INSTALLED", r.stdout)
 
     def test_base_without_changed_only_warns(self):
         with tempfile.TemporaryDirectory() as tmp:

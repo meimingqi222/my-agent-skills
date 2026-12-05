@@ -68,8 +68,8 @@ class Repo:
 
     def new_note(self, *args):
         # A scratch tree has no gate and these tests are about other behaviours
-        # (duplicate guard, supersede chain); the gate requirement is asserted
-        # by test_install.TestImplementedNeedsGate instead.
+        # (duplicate warning, supersede chain); ungated behaviour is covered by
+        # test_install.TestImplementedWarnsWithoutGate.
         return run(NEW_NOTE, "--notes-dir", str(self.notes), "--repo-root", str(self.root),
                    "--allow-ungated", "test scaffold", *args, cwd=self.root)
 
@@ -109,18 +109,18 @@ class TestForPath(unittest.TestCase):
             self.assertIn("[history] archived/bug-fix/2026-01-01-old.md: Old", r2.stdout)
 
 
-class TestDuplicateGuard(unittest.TestCase):
-    def test_existing_owner_refuses_a_sibling(self):
+class TestDuplicateWarning(unittest.TestCase):
+    def test_existing_owner_warns_but_allows_a_sibling(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Repo(tmp)
             repo.write("implemented/bug-fix/2026-01-01-retry.md", note("Retry latch", "src/core.py"))
             r = repo.new_note("--status", "implemented",
                               "--test", "tests/test_login.py::test_other", "another-fix")
-            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("WARNING", r.stderr)
             self.assertIn("existing note(s) already cite", r.stderr)
             self.assertIn("2026-01-01-retry.md: Retry latch", r.stderr)
-            self.assertIn("--allow-duplicate", r.stderr)
-            self.assertNotIn("created", r.stdout)
+            self.assertIn("created", r.stdout)
 
     def test_explicit_reason_allows_a_sibling(self):
         with tempfile.TemporaryDirectory() as tmp:

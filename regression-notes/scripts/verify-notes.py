@@ -7,8 +7,8 @@ Usage:
                             [--strict-anchors] [--no-name-heuristic]
                             [--no-bare-resolution] [--find REGEX]
                             [--for-path PATH [...]] [--dump-anchors]
-                            [--metrics] [--bound-changes [--base REF]]
-                            [--audit-commits [N]]
+                            [--metrics] [--bound-changes|--stale [--base REF]]
+                            [--suggest] [--staged] [--audit-commits [N]]
                             [--baseline FILE [--update-baseline]]
                             [--changed-only [--base HEAD]]
                             [--check-install]
@@ -30,9 +30,8 @@ instead of an index file to locate the note that owns a decision.
 
 --for-path PATH [...] prints the notes that cite each PATH -- a note cites a
 file when a backticked repo-relative path in its body equals the path or names
-a directory containing it -- and exits without verifying. This is the edit-time
-reverse lookup: run it on the files you are about to change so the notes
-guarding them surface before the edit, not after. Output is one entry per note
+a directory containing it -- and exits without verifying. This is an on-demand
+reverse lookup, not a mandatory pre-edit step. Output is one entry per note
 (title plus the first line of its decision), newest first, capped by --limit
 (default 10); archived notes are counted but listed only with
 --include-archived.
@@ -51,11 +50,14 @@ whose verification names no test, and how often the supersede path is used. A
 tree can pass the verifier while filling up with one-incident notes; this makes
 that cost visible so it can be consolidated.
 
---bound-changes [--base REF] lists notes whose bound test file changed in the
-current diff but that were not themselves updated, then exits. A note that
-follows a test change is either recording the new contract (update it) or
-describing a retired one (archive or supersede it); this surfaces the notes
-that stayed silent during such a change. Advisory: it never fails the gate.
+--bound-changes [--base REF], also available as --stale, lists notes whose bound
+test file changed in the current diff but that were not themselves updated.
+Advisory: it never fails the gate.
+
+--suggest reviews the current diff for code changes without test changes and for
+unchanged notes bound to changed tests. It is a non-blocking report, not a rule
+that every code change needs a test or every test change needs a note. Pass
+--staged to inspect only the index, as a pre-commit hook should.
 
 --audit-commits [N] is an advisory scan of the last N commits (default 100,
 0 = all history): it warns on commits whose subject looks like a fix and that
@@ -369,6 +371,31 @@ def get_changed_paths(repo_root, base, include_ignored=True):
         return None
 
 
+def get_staged_paths(repo_root):
+    """Absolute staged paths from `git diff --cached`, relative-safe.
+
+    Pre-commit discovery must not be masked or polluted by unstaged and
+    untracked changes that are outside the commit being prepared.
+    """
+    try:
+        diff = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "--cached", "--name-only",
+             "--relative", "-z"],
+            capture_output=True, timeout=30)
+        if diff.returncode != 0:
+            return None
+        changed = set()
+        for raw in diff.stdout.split(b"\x00"):
+            if not raw:
+                continue
+            rel = raw.decode("utf-8", "ignore")
+            if rel:
+                changed.add((Path(repo_root) / rel).resolve())
+        return changed
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 class BareIndex:
     """Lazily built basename index for bare-filename resolution. Building it walks
     the repo, so it is only built once a bare candidate actually appears, and it
@@ -580,10 +607,12 @@ def check_verification(path, ver, repo_root, strict, opts, bare_index,
         return file_cache[rel]
 
     if not PROVED_RE.search(ver):
-        errors.append(
-            f"{path}: `## Verification` must contain a `Proved:` line recording the red-run proof"
+        warnings.append(
+            f"WARNING: {path}: no `Proved:` evidence recorded; add a short red/green "
+            "note only if the test and commit message do not already explain the fix"
         )
-    if "<what you re-broke>" in ver:
+    if ("<what you re-broke>" in ver
+            or "<optional short red/green evidence" in ver):
         errors.append(f"{path}: `Proved:` line still carries the template placeholder")
 
     # `Proved:` lines cite evidence as well as tests: a backticked path on a
@@ -723,9 +752,6 @@ def check_file(path, lifecycle, cls, repo_root, strict, opts, bare_index,
     for sec in REQUIRED[lifecycle]:
         if sec not in h2s:
             errors.append(f"{path}: missing `## {sec}` for `{lifecycle}/`")
-
-    if "Alternatives considered" not in h2s:
-        errors.append(f"{path}: missing mandatory `## Alternatives considered`")
 
     if lifecycle in ("implemented", "archived"):
         for h2 in h2s:
@@ -1130,7 +1156,7 @@ def hot_bindings(notes, limit):
     return errors
 
 
-def bound_changes(notes, repo, base):
+def bound_changes(notes, repo, base, staged=False):
     """Advisory: notes whose bound test changed in this diff but that were not
     updated in it.
 
@@ -1138,11 +1164,13 @@ def bound_changes(notes, repo, base):
     Update the note only if its decision, contract or binding changed; an
     unrelated test addition or formatting change needs no note edit.
     """
-    changed = get_changed_paths(repo, base, include_ignored=False)
+    changed = (get_staged_paths(repo) if staged
+               else get_changed_paths(repo, base, include_ignored=False))
     if changed is None:
         print("bound-changes: git unavailable; cannot read the diff",
               file=sys.stderr)
         return 1
+    scope = "the staged index" if staged else base
     repo_resolved = repo.resolve()
     changed_rel = set()
     for path in changed:
@@ -1152,7 +1180,7 @@ def bound_changes(notes, repo, base):
             continue
     changed_tests = {p for p in changed_rel if TESTY_RE.search(p)}
     if not changed_tests:
-        print(f"bound-changes: no changed test file versus {base}")
+        print(f"bound-changes: no changed test file versus {scope}")
         return 0
     try:
         notes_rel = notes.resolve().relative_to(repo_resolved).as_posix()
@@ -1185,10 +1213,10 @@ def bound_changes(notes, repo, base):
 
     for rel, paths in stale:
         print(f"WARNING: {rel} binds {', '.join(paths)}, which changed versus "
-              f"{base}; review whether its contract or binding changed; "
+              f"{scope}; review whether its contract or binding changed; "
               f"leave unchanged if still accurate")
     print(f"{len(stale)} note(s) bind changed test(s); "
-          f"{len(changed_tests)} test file(s) changed versus {base}")
+          f"{len(changed_tests)} test file(s) changed versus {scope}")
     return 0
 
 
@@ -1198,6 +1226,83 @@ TESTY_RE = re.compile(
     r"(^|/)(tests?|__tests__|spec)(/|$)|(_test|\.test|\.spec)\.[a-z0-9]+$|"
     r"(^|/)test_[^/]*\.[a-z0-9]+$", re.I)
 DOCPATH_RE = re.compile(r"(^|/)docs?/|\.(md|markdown|rst|txt|adoc)$", re.I)
+
+
+def suggest(notes, repo, base, staged=False):
+    """Non-blocking change review: test gaps and notes worth re-reading.
+
+    This is deliberately a report, not a gate. A code change without a test may
+    be documentation, generated code, or a refactor; a changed test may be an
+    unrelated addition. The output asks for review instead of inventing a rule.
+    """
+    changed = (get_staged_paths(repo) if staged
+               else get_changed_paths(repo, base, include_ignored=False))
+    if changed is None:
+        print("suggest: git unavailable; cannot inspect the current diff")
+        return 0
+    scope = "the staged index" if staged else base
+    repo_resolved = repo.resolve()
+    changed_rel = set()
+    for path in changed:
+        try:
+            changed_rel.add(path.relative_to(repo_resolved).as_posix())
+        except ValueError:
+            continue
+    if not changed_rel:
+        print(f"suggest: no changes versus {scope}")
+        return 0
+
+    try:
+        notes_rel = notes.resolve().relative_to(repo_resolved).as_posix()
+    except (OSError, ValueError):
+        notes_rel = notes.as_posix()
+    notes_prefix = notes_rel.rstrip("/") + "/"
+    changed_tests = {p for p in changed_rel if TESTY_RE.search(p)}
+    changed_code = {
+        p for p in changed_rel
+        if not TESTY_RE.search(p)
+        and not DOCPATH_RE.search(p)
+        and not p.startswith(notes_prefix)
+    }
+
+    if not changed_code and not changed_tests:
+        print("suggest: documentation/notes-only changes; no test or note suggestion")
+        return 0
+    if changed_code and not changed_tests:
+        print("SUGGEST: code changed without a test file; add or update a regression "
+              "test if behavior changed")
+    if changed_code and changed_tests:
+        print("INFO: code and tests changed; no note is required unless this encodes "
+              "a non-obvious decision")
+
+    stale = []
+    for top in sorted(p for p in notes.iterdir()
+                      if p.is_dir() and p.name in LIFECYCLES):
+        if top.name == "archived":
+            continue
+        for second in sorted(p for p in top.iterdir()
+                             if p.is_dir() and p.name in CLASSES):
+            for md in sorted(second.glob("*.md")):
+                if md.name.endswith(".zh.md") or md.name in SKIP_NAMES:
+                    continue
+                rel = notes_prefix + md.relative_to(notes).as_posix()
+                if rel in changed_rel:
+                    continue
+                text = "\n".join(strip_fences(read_text_safe(md)))
+                if "## Verification" not in text:
+                    continue
+                cited = {t.partition(ANCHOR_SEP)[0].strip()
+                         for t in TEST_RE.findall(
+                             text.split("## Verification", 1)[1])}
+                overlap = sorted(cited & changed_tests)
+                if overlap:
+                    stale.append((rel, overlap))
+    for rel, paths in stale:
+        print(f"REVIEW: {rel} binds changed test(s) {', '.join(paths)}; "
+              "leave it unchanged if still accurate")
+    if changed_tests and not stale:
+        print("OK: no unchanged note binds a changed test")
+    return 0
 
 
 def _audit_paths(repo, sha):
@@ -1315,26 +1420,70 @@ def gate_wired(notes, repo):
                       f"README.md so the gate has a tree on a fresh clone")
         wired = False
 
-    hook_ok = False
-    # Check the default location plus `.githooks/`, the conventional tracked
-    # hooks dir for repos that wire `core.hooksPath`. A hook counts as a gate
-    # only when some line invokes the verifier without a query-mode flag --
-    # a hook that merely prints `--for-path` reminders is a reminder, not a
-    # gate, and must not satisfy the install check.
     QUERY_FLAGS = ("--for-path", "--find", "--dump-anchors",
                    "--check-install", "--audit-commits", "--metrics",
-                   "--bound-changes")
+                   "--bound-changes", "--stale", "--suggest")
+
+    def command_runs_verifier(command):
+        line = command.strip()
+        return bool(line and not line.startswith("#")
+                    and "verify-notes" in line and "--notes-dir" in line
+                    and not any(flag in line for flag in QUERY_FLAGS))
+
+    def runs_verifier(text):
+        """True only for a verifier invocation, not an advisory query.
+
+        GitHub Actions commonly uses `run: |` / `run: >-`; those blocks must be
+        evaluated as one command so a wrapped `--suggest` cannot look like a
+        bare verifier invocation on its first line.
+        """
+        lines = text.splitlines()
+        i = 0
+        while i < len(lines):
+            raw = lines[i]
+            stripped = raw.strip()
+            if re.match(r"run:\s*[|>]", stripped):
+                indent = len(raw) - len(raw.lstrip())
+                block = []
+                i += 1
+                while i < len(lines):
+                    nxt = lines[i]
+                    if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                        break
+                    block.append(nxt.strip())
+                    i += 1
+                if command_runs_verifier(" ".join(block)):
+                    return True
+                continue
+            if stripped.endswith("\\"):
+                parts = [stripped[:-1]]
+                i += 1
+                while i < len(lines) and lines[i].rstrip().endswith("\\"):
+                    parts.append(lines[i].strip()[:-1])
+                    i += 1
+                if i < len(lines):
+                    parts.append(lines[i].strip())
+                if command_runs_verifier(" ".join(parts)):
+                    return True
+                i += 1
+                continue
+            if command_runs_verifier(stripped):
+                return True
+            i += 1
+        return False
+
+    hook_ok = False
+    # Check the default location plus `.githooks/`, the conventional tracked
+    # hooks dir for repos that wire `core.hooksPath`. Query-only invocations
+    # are reminders, not the consistency gate.
     for hook in (repo / ".git" / "hooks" / "pre-commit",
                  repo / ".githooks" / "pre-commit"):
         try:
-            hook_lines = hook.read_text(
-                encoding="utf-8-sig", errors="ignore").splitlines()
+            hook_text = hook.read_text(encoding="utf-8-sig", errors="ignore")
         except OSError:
             continue
-        for line in hook_lines:
-            if ("verify-notes" in line and "--notes-dir" in line
-                    and not any(f in line for f in QUERY_FLAGS)):
-                hook_ok = True
+        if runs_verifier(hook_text):
+            hook_ok = True
     report.append(f"pre-commit hook: {'OK' if hook_ok else 'MISSING'} "
                   f"(.git/hooks or .githooks; query-only invocations do not count)")
 
@@ -1343,48 +1492,21 @@ def gate_wired(notes, repo):
     if workflows.is_dir():
         for wf in sorted(workflows.glob("*.yml")) + sorted(workflows.glob("*.yaml")):
             try:
-                if "verify-notes" in wf.read_text(encoding="utf-8-sig", errors="ignore"):
-                    ci_hits.append(wf.relative_to(repo).as_posix())
+                text = wf.read_text(encoding="utf-8-sig", errors="ignore")
             except OSError:
                 continue
+            if runs_verifier(text):
+                ci_hits.append(wf.relative_to(repo).as_posix())
     for candidate in (".gitlab-ci.yml", "azure-pipelines.yml"):
         p = repo / candidate
         try:
-            if p.is_file() and "verify-notes" in p.read_text(
-                    encoding="utf-8-sig", errors="ignore"):
+            if p.is_file() and runs_verifier(p.read_text(
+                    encoding="utf-8-sig", errors="ignore")):
                 ci_hits.append(candidate)
         except OSError:
             continue
     report.append(f"CI config: {', '.join(ci_hits) if ci_hits else 'NOT FOUND'} "
                   f"(a packaging-script wiring cannot be auto-detected)")
-
-    # Agent-facing docs: the gate can be perfectly wired and still useless when
-    # no standing doc tells agents the tree exists. Advisory only -- a missing
-    # pointer is a discoverability gap, not a broken gate, so it never changes
-    # the verdict.
-    try:
-        doc_rel = notes.resolve().relative_to(repo.resolve()).as_posix()
-    except (OSError, ValueError):
-        doc_rel = notes.as_posix()
-    doc_hit = None
-    for candidate in ("AGENTS.md", "CLAUDE.md", "README.md",
-                      "docs/GOAL.md", "docs/HANDOFF.md"):
-        p = repo / candidate
-        try:
-            text = p.read_text(encoding="utf-8-sig", errors="ignore")
-        except OSError:
-            continue
-        if doc_rel in text or "verify-notes" in text or ".agents/notes" in text:
-            doc_hit = candidate
-            break
-    if doc_hit:
-        report.append(f"agent doc pointer: OK ({doc_hit} mentions {doc_rel})")
-    else:
-        report.append(f"agent doc pointer: MISSING -- no AGENTS.md/CLAUDE.md/README.md "
-                      f"(or docs/GOAL.md, docs/HANDOFF.md) mentions `{doc_rel}`; agents "
-                      f"will never know the notes exist. Add the standing rule plus the "
-                      f"`--for-path` reverse lookup (see SKILL.md 'Installing into a "
-                      f"repository'); pointers only, never copied decision content")
 
     return wired and (hook_ok or ci_hits), report
 
@@ -1489,6 +1611,21 @@ def main(argv=None):
              "that were not updated in the same diff, then exit",
     )
     ap.add_argument(
+        "--stale",
+        action="store_true",
+        help="friendly alias for --bound-changes; never fails the gate",
+    )
+    ap.add_argument(
+        "--suggest",
+        action="store_true",
+        help="non-blocking review of test gaps and notes bound to changed tests",
+    )
+    ap.add_argument(
+        "--staged",
+        action="store_true",
+        help="with --suggest, --stale, or --bound-changes: inspect only staged paths",
+    )
+    ap.add_argument(
         "--audit-commits",
         metavar="N",
         type=int,
@@ -1526,12 +1663,10 @@ def main(argv=None):
     ap.add_argument(
         "--max-bindings",
         type=int,
-        default=3,
+        default=0,
         metavar="N",
-        help="error when more than N live notes bind the same test file "
-             "(default 3; 0 disables the check). Crossing it means the corpus "
-             "is accumulating one-incident notes around one mechanism; "
-             "consolidate, or raise the limit when the sharing is deliberate",
+        help="optional error when more than N live notes bind the same test file "
+             "(default 0: advisory only). Use --metrics for the default report",
     )
     ap.add_argument(
         "--check-install",
@@ -1546,9 +1681,14 @@ def main(argv=None):
     if args.update_baseline and args.changed_only:
         ap.error("--update-baseline cannot be combined with --changed-only: "
                  "a baseline written from a partial tree would be incomplete")
-    if args.base is not None and not (args.changed_only or args.bound_changes):
-        print("ignoring --base without --changed-only or --bound-changes",
-              file=sys.stderr)
+    if args.staged and not (args.suggest or args.stale or args.bound_changes):
+        ap.error("--staged requires --suggest, --stale, or --bound-changes")
+    if args.staged and args.base is not None:
+        ap.error("--base cannot be combined with --staged")
+    if args.base is not None and not (
+            args.changed_only or args.bound_changes or args.stale or args.suggest):
+        print("ignoring --base without --changed-only, --bound-changes, --stale, "
+              "or --suggest", file=sys.stderr)
     base = args.base or "HEAD"
 
     notes = Path(args.notes_dir)
@@ -1581,8 +1721,11 @@ def main(argv=None):
     if args.metrics:
         return metrics(notes)
 
-    if args.bound_changes:
-        return bound_changes(notes, repo, base)
+    if args.bound_changes or args.stale:
+        return bound_changes(notes, repo, base, staged=args.staged)
+
+    if args.suggest:
+        return suggest(notes, repo, base, staged=args.staged)
 
     if args.audit_commits is not None:
         return audit_commits(notes, repo, args.audit_commits)

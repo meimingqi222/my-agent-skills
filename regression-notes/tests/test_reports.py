@@ -190,6 +190,83 @@ class TestMetrics(unittest.TestCase):
             self.assertIn("bug-fix notes without a tests/ path: 1", r.stdout)
 
 
+class TestSuggestAndStale(unittest.TestCase):
+    def test_suggest_reports_code_change_without_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write("src/a.py", "x = 2\n")
+            r = run("--notes-dir", ".agents/notes", "--suggest", cwd=repo.root)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("code changed without a test file", r.stdout)
+
+    def test_suggest_reviews_unchanged_note_bound_to_changed_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write(".agents/notes/implemented/bug-fix/2026-01-01-retry.md", NOTE)
+            repo.commit("feat: initial")
+            repo.write("tests/test_a.py", "def test_retry():\n    assert False\n")
+            suggested = run("--notes-dir", ".agents/notes", "--suggest", cwd=repo.root)
+            self.assertEqual(suggested.returncode, 0, suggested.stderr)
+            self.assertIn("REVIEW", suggested.stdout)
+            self.assertIn("2026-01-01-retry.md", suggested.stdout)
+            stale = run("--notes-dir", ".agents/notes", "--stale", cwd=repo.root)
+            self.assertEqual(stale.returncode, 0, stale.stderr)
+            self.assertIn("2026-01-01-retry.md", stale.stdout)
+
+    def test_suggest_is_silent_for_docs_only_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write("docs/readme.md", "Docs only.\n")
+            r = run("--notes-dir", ".agents/notes", "--suggest", cwd=repo.root)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("documentation/notes-only", r.stdout)
+
+    def test_staged_suggest_ignores_unstaged_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write("src/a.py", "x = 2\n")
+            git(repo.root, "add", "src/a.py")
+            repo.write("tests/test_a.py", "def test_retry():\n    assert False\n")
+            staged = run("--notes-dir", ".agents/notes", "--suggest", "--staged",
+                         cwd=repo.root)
+            self.assertEqual(staged.returncode, 0, staged.stderr)
+            self.assertIn("code changed without a test file", staged.stdout)
+            whole_tree = run("--notes-dir", ".agents/notes", "--suggest",
+                             cwd=repo.root)
+            self.assertIn("code and tests changed", whole_tree.stdout)
+
+    def test_staged_stale_ignores_unstaged_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            repo.write(".agents/notes/implemented/bug-fix/2026-01-01-retry.md", NOTE)
+            repo.commit("feat: initial")
+            repo.write("src/a.py", "x = 2\n")
+            git(repo.root, "add", "src/a.py")
+            repo.write("tests/test_a.py", "def test_retry():\n    assert False\n")
+            staged = run("--notes-dir", ".agents/notes", "--stale", "--staged",
+                         cwd=repo.root)
+            self.assertEqual(staged.returncode, 0, staged.stderr)
+            self.assertIn("no changed test file", staged.stdout)
+            whole_tree = run("--notes-dir", ".agents/notes", "--stale",
+                             cwd=repo.root)
+            self.assertIn("2026-01-01-retry.md", whole_tree.stdout)
+
+    def test_staged_requires_a_query_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            r = run("--notes-dir", ".agents/notes", "--staged", cwd=repo.root)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--staged requires", r.stderr)
+
+    def test_staged_rejects_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Repo(tmp)
+            r = run("--notes-dir", ".agents/notes", "--suggest", "--staged",
+                    "--base", "HEAD", cwd=repo.root)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--base cannot be combined with --staged", r.stderr)
+
+
 class TestBoundChanges(unittest.TestCase):
     def test_warns_when_a_bound_test_changes_without_the_note(self):
         with tempfile.TemporaryDirectory() as tmp:

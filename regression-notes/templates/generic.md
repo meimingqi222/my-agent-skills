@@ -4,16 +4,16 @@ Status: implemented
 
 ## Problem
 
-<What was wrong or missing, written to stand without the solution.>
+<What was wrong or missing.>
 
 ## Decision
 
-<What shipped, present tense.>
+<What shipped and why this is the least surprising safe choice.>
 
 ## Alternatives considered
 
-**<Alternative 1>.** <Why it lost.>
+<Optional: a real rejected alternative and why it lost.>
 
 ## Consequences
 
-<What the trade-off cost and bought.>
+<What this buys, costs, or makes impossible.>

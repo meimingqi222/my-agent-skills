@@ -20,10 +20,9 @@ The class set is read from the verifier, so it is defined in exactly one place
 per the gate's archived grammar.
 `--archive` moves an implemented note to `archived/`, adds `Archived:` plus
 `Superseded-by:`, then verifies and seals in the same step.
-`--install` wires the gate into a repository in one step: the notes tree, a
-pre-commit hook that runs the verifier, and the standing rule in AGENTS.md or
-CLAUDE.md; then runs the verifier's `--check-install`. It never overwrites an
-existing hook or duplicates an existing rule.
+`--install` wires the consistency check into a repository in one step: the notes
+tree and a pre-commit hook, then runs the verifier's `--check-install`. Agent
+instruction files are left unchanged. Existing foreign hooks are never edited.
 `--retire` deletes an archived note whose subject no longer exists and records
 the retirement in the seal manifest, so the tree can shrink without the gate
 mistaking a deliberate removal for tampering. Git history keeps the text.
@@ -171,32 +170,18 @@ def do_retire(ap, args):
 def warn_existing(notes, tests):
     """Return the live notes already citing the same test files.
 
-    Callers must refuse to create a sibling unless the author gives an explicit
-    reason: the skill's unit is one note per mechanism, and a hint is too easy
-    to scroll past. Returning the hits lets the caller print the owners in the
-    error instead of only a count.
+    The caller prints the owners as a warning. One note per mechanism remains the
+    default, but overlap is review guidance rather than a hard refusal.
     """
     files = [t.partition("::")[0] for t in tests]
     return VERIFIER.notes_citing(notes, files, include_archived=False)
 
 
-# The standing rule `--install` writes into the repo's agent doc. SKILL.md shows
-# the same text under "Installing into a repository"; keep the two in step.
-STANDING_RULE = """
-## Regression notes
-
-A bug fix that changed behavior others relied on gets a regression test — prefer one more assertion in an existing test over a new test file. Write a regression note in `{notes}` only when the fix is a decision a later change could plausibly undo: the fixed code looks redundant or wrong, a tempting alternative was rejected, or the fix spans files. A reason that fits in one line goes in a code comment at the fix instead. Defects introduced and fixed inside the same uncommitted change need neither. One note per mechanism, not per incident. Update a note when its decision, contract or test binding changes; unrelated edits to the same test file need no note change. Archive a retired decision with `Superseded-by`; record a deliberately changed requirement as `spec-change`, not another `bug-fix`. `new-note.py` refuses a duplicate owner unless `--allow-duplicate "<why>"` is explicit.
-
-Keep verification evidence inline and minimal: the focused command, old revision or disabled guard, failing assertion (expected versus actual), and fixed result. Complete logs stay in ignored scratch storage; commit a sanitized excerpt only when the inline record cannot explain the failure.
-
-Before editing a file, run `{verifier} --notes-dir {notes} --for-path <paths>` and read the listed notes that bear on your change.
-
-`{verifier} --notes-dir {notes}` must pass before any related change is merged.
-"""
-
 HOOK = """#!/bin/sh
-# regression-notes gate (installed by new-note.py --install)
+# regression-notes: advisory discovery, then the consistency gate.
 if command -v python3 >/dev/null 2>&1; then PY=python3; else PY="py -3"; fi
+$PY "{verifier}" --notes-dir "{notes}" --suggest --staged || true
+$PY "{verifier}" --notes-dir "{notes}" --stale --staged || true
 $PY "{verifier}" --notes-dir "{notes}" || exit 1
 """
 
@@ -248,7 +233,10 @@ def do_install(args):
     hooks = _hooks_dir(repo)
     hook_text = HOOK.format(verifier=verifier, notes=notes_rel)
     if hooks is None:
-        print("pre-commit hook: skipped -- not a git work tree; wire the verifier into CI instead")
+        print("pre-commit hook: skipped -- not a git work tree; add these CI steps:")
+        print(f"  python3 \"{verifier}\" --notes-dir \"{notes_rel}\" --suggest")
+        print(f"  python3 \"{verifier}\" --notes-dir \"{notes_rel}\" --stale")
+        print(f"  python3 \"{verifier}\" --notes-dir \"{notes_rel}\"")
     else:
         hook = hooks / "pre-commit"
         existing = hook.read_text(encoding="utf-8", errors="ignore") if hook.exists() else None
@@ -266,19 +254,7 @@ def do_install(args):
                   f"verifier; add this line to it yourself:\n"
                   f"  python3 \"{verifier}\" --notes-dir \"{notes_rel}\" || exit 1")
 
-    docs = [repo / name for name in ("AGENTS.md", "CLAUDE.md")]
-    doc = next((d for d in docs if d.exists()), docs[0])
-    text = doc.read_text(encoding="utf-8", errors="ignore") if doc.exists() else ""
-    if "verify-notes" in text or notes_rel in text:
-        print(f"agent doc: {doc.name} already points at the notes")
-    else:
-        print(f"agent doc: {act}{'append to' if doc.exists() else 'create'} {doc.name} "
-              f"(standing rule)")
-        if not dry:
-            body = STANDING_RULE.format(verifier=verifier, notes=notes_rel).lstrip("\n")
-            if text:
-                body = text.rstrip("\n") + "\n\n" + body
-            doc.write_text(body, encoding="utf-8")
+    print("agent docs: left unchanged; notes are discovered with --suggest/--for-path")
 
     if dry:
         return 0
@@ -299,14 +275,10 @@ def main():
                          "until replaced with a real path). Write `path::anchor` to bind "
                          "one exact test.")
     ap.add_argument("--allow-duplicate", metavar="REASON", default="",
-                   help="create a sibling note even though existing notes already cite "
-                        "the same test file(s); REASON must say why (e.g. 'replaces "
-                        "2026-01-02-login.md'). Without this, the command refuses and "
-                        "points at the owner to update instead")
+                   help="optional reason for creating a sibling note when existing "
+                        "notes cite the same test file(s); overlap is otherwise a warning")
     ap.add_argument("--allow-ungated", metavar="REASON", default="",
-                   help="allow --status implemented when nothing runs the "
-                        "verifier (no pre-commit hook, no CI job): a note in an "
-                        "ungated tree is never checked by anything")
+                   help="compatibility flag; ungated trees now warn instead of refusing")
     ap.add_argument("--reason", default="",
                    help="required for --status rejected: why the proposal was declined")
     ap.add_argument("--supersedes", default="",
@@ -327,8 +299,8 @@ def main():
                     help="delete an archived note whose subject no longer exists, "
                          "recording the retirement in the seal manifest (needs --reason)")
     ap.add_argument("--install", action="store_true",
-                    help="wire the gate into --repo-root: notes tree, pre-commit hook, "
-                         "standing rule in AGENTS.md/CLAUDE.md; then run --check-install")
+                    help="wire the consistency check into --repo-root: notes tree and "
+                         "pre-commit hook; agent instruction files are left unchanged")
     ap.add_argument("--dry-run", action="store_true",
                     help="with --install: print what would change, write nothing")
     ap.add_argument("--repo-root", default=".",
@@ -394,32 +366,22 @@ def main():
             if len(hits) > 5:
                 owners += f"\n  ... and {len(hits) - 5} more"
             reason = args.allow_duplicate.strip()
-            if not reason:
-                ap.error(
-                    f"{len(hits)} existing note(s) already cite the same test "
-                    f"file(s):\n{owners}\n"
-                    "update the owner, or pass --allow-duplicate \"<why this is "
-                    "a new mechanism>\" if it is genuinely separate")
-            print(f"note: creating a sibling note on purpose: {reason}")
+            if reason:
+                print(f"note: creating a sibling note on purpose: {reason}")
+            else:
+                print(f"WARNING: {len(hits)} existing note(s) already cite the same "
+                      f"test file(s); update the owner unless this is a separate mechanism:\n{owners}",
+                      file=sys.stderr)
             for h in hits[:5]:
                 print(f"  owner: {h['rel']}: {h['title']}")
 
     if args.status == "implemented":
-        # The gate's whole value is that something runs it. Scaffolding an
-        # implemented note into a tree nothing verifies writes a promise no
-        # runner will ever keep -- refuse unless the gap is deliberate.
         wired, report = VERIFIER.gate_wired(Path(args.notes_dir),
                                             Path(args.repo_root))
-        if not wired and not args.allow_ungated.strip():
-            ap.error(
-                "the gate is not wired in this repository, so an `implemented` "
-                "note would never be checked by anything:\n"
-                + "\n".join(f"  {line}" for line in report)
-                + "\nwire it with `new-note.py --install` (or a CI job), or pass "
-                "--allow-ungated \"<why this tree is deliberately ungated>\"")
         if not wired:
-            print(f"note: implemented note in an ungated tree on purpose: "
-                  f"{args.allow_ungated.strip()}")
+            print("WARNING: the notes verifier is not wired into this repository; "
+                  "the note is still useful, but nothing will check it automatically:\n"
+                  + "\n".join(f"  {line}" for line in report), file=sys.stderr)
 
     text = template_for(args.cls).read_text(encoding="utf-8-sig")
 
@@ -448,11 +410,13 @@ def main():
 
     # Proposal-era skeleton for proposed and rejected notes.
     if args.status in ("proposed", "rejected"):
-        text = text.replace("## Decision\n\n<What shipped, present tense.>",
-                            "## Proposal\n\n<What you plan to change, future tense allowed.>")
-        text = text.replace("## Consequences\n\n<What the trade-off cost and bought.>",
-                            "## Acceptance criteria\n\n<Observable state that means done.>\n\n"
-                            "## Risks\n\n<What could go wrong, and what the change gives up.>")
+        text = text.replace(
+            "## Decision\n\n<What shipped and why this is the least surprising safe choice.>",
+            "## Proposal\n\n<What you plan to change, future tense allowed.>")
+        text = text.replace(
+            "## Consequences\n\n<What this buys, costs, or makes impossible.>",
+            "## Acceptance criteria\n\n<Observable state that means done.>\n\n"
+            "## Risks\n\n<What could go wrong, and what the change gives up.>")
 
     # A rejected proposal never shipped, so it carries no Verification section.
     if args.status == "rejected":
@@ -460,6 +424,7 @@ def main():
 
     if args.tests:
         bullets = "\n".join(f"- `{t}`" for t in args.tests)
+        text = text.replace("- `tests/...::test_name`", bullets)
         text = text.replace("- `tests/...`", bullets)
 
     target.parent.mkdir(parents=True, exist_ok=True)
