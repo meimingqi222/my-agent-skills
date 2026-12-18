@@ -34,6 +34,7 @@ from readers.pi import read_pi_session
 from readers.dsh import read_dsh_session
 from readers.qoder import read_qoder_session
 from readers.workbuddy import read_workbuddy_session
+from readers.stepcode import read_stepcode_session
 
 
 class TestSessionReaderSuite(unittest.TestCase):
@@ -423,6 +424,11 @@ class TestSessionReaderSuite(unittest.TestCase):
                 "data TEXT)"
             )
             conn.execute(
+                "CREATE TABLE session_part (message_id TEXT, session_id TEXT, "
+                "ordinal INTEGER, type TEXT, call_id TEXT, time_created INTEGER, "
+                "time_updated INTEGER, data TEXT)"
+            )
+            conn.execute(
                 "CREATE TABLE todo (session_id TEXT, content TEXT, status TEXT, "
                 "priority TEXT, position INTEGER, time_created INTEGER, time_updated INTEGER)"
             )
@@ -433,27 +439,35 @@ class TestSessionReaderSuite(unittest.TestCase):
             )
             # user message: text at top level
             msg1_data = json.dumps({"time": {"created": 1000}, "text": "v2 user query"})
-            # assistant message: content array with text + tool parts
+            # assistant message: production layout carries an EMPTY content
+            # array; the real text/tool parts live in session_part rows.
             msg2_data = json.dumps({
                 "time": {"created": 2000, "completed": 2001},
                 "agent": "build",
                 "model": {"id": "test-model", "providerID": "opencode"},
-                "content": [
-                    {"type": "text", "text": "v2 assistant reply"},
-                    {
-                        "type": "tool",
-                        "id": "call_1",
-                        "name": "edit",
-                        "state": {
-                            "status": "completed",
-                            "input": {"path": "src/main.rs", "oldString": "old", "newString": "new"},
-                            "content": [{"type": "text", "text": "File updated"}],
-                        },
-                    },
-                ],
+                "content": [],
             })
             conn.execute("INSERT INTO session_message VALUES ('m1', 'ses_v2_1', 'user', 0, 1000, 1000, ?)", (msg1_data,))
             conn.execute("INSERT INTO session_message VALUES ('m2', 'ses_v2_1', 'assistant', 1, 2000, 2001, ?)", (msg2_data,))
+            part_text = json.dumps({"type": "text", "text": "v2 assistant reply"})
+            part_tool = json.dumps({
+                "type": "tool",
+                "id": "call_1",
+                "name": "edit",
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "src/main.rs", "oldString": "old", "newString": "new"},
+                    "content": [{"type": "text", "text": "File updated"}],
+                },
+            })
+            conn.execute(
+                "INSERT INTO session_part VALUES ('m2', 'ses_v2_1', 1, 'text', NULL, 2000, 2000, ?)",
+                (part_text,),
+            )
+            conn.execute(
+                "INSERT INTO session_part VALUES ('m2', 'ses_v2_1', 2, 'tool', 'call_1', 2000, 2000, ?)",
+                (part_tool,),
+            )
             # todo entry
             conn.execute("INSERT INTO todo VALUES ('ses_v2_1', 'Fix bug', 'completed', 'high', 0, 1000, 1000)")
             conn.commit()
@@ -761,6 +775,55 @@ class TestSessionReaderSuite(unittest.TestCase):
         self.assertIn("Test Title", human)
         self.assertIn("Test Title", digest)
 
+    def test_digest_defaults_stay_compact(self):
+        turns = []
+        for index in range(20):
+            turns.append({"role": "user", "text": f"request {index}", "tool_calls": [], "tool_results": []})
+            turns.append({"role": "assistant", "text": f"answer {index}", "tool_calls": [], "tool_results": []})
+        sample = {
+            "tool": "claude",
+            "source": "claude-code",
+            "session_id": "compact-id",
+            "title": "Compact",
+            "cwd": "D:/test",
+            "updated_at": "2026-08-14T00:00:00+00:00",
+            "path": "D:/test/file.jsonl",
+            "turns": turns,
+            "warnings": [],
+            "files_touched": [
+                {"path": f"src/file-{index}.py", "write": 1, "read": 0, "mentioned": 0}
+                for index in range(12)
+            ],
+            "plan_state": {
+                "source": "TaskCreate/TaskUpdate",
+                "items": [
+                    {"status": "completed", "label": f"done {index}"}
+                    for index in range(10)
+                ] + [
+                    {"status": "in_progress", "label": "open one"},
+                    {"status": "pending", "label": "open two"},
+                ],
+            },
+            "last_user_request": "request 19",
+            "last_assistant_action": "answer 19",
+        }
+        digest = rr.build_digest(sample)
+        self.assertEqual(len(digest["request_arc"]), 8)
+        self.assertEqual(digest["request_arc_total"], 20)
+        self.assertEqual(digest["request_arc_omitted"], 12)
+        self.assertLessEqual(digest["narration_shown"], 10)
+        self.assertLessEqual(digest["turns_shown"], 16)
+        self.assertEqual(len(digest["files_touched"]), 10)
+        self.assertEqual(digest["files_total"], 12)
+        self.assertEqual(digest["plan_state"]["completed"], 10)
+        self.assertEqual(digest["plan_state"]["open"], 2)
+        self.assertEqual(digest["plan_state"]["omitted"], 7)
+        rendered = rr.render_digest(sample)
+        self.assertIn("last 8 of 20 user requests", rendered)
+        self.assertIn("10 done, 2 open", rendered)
+        self.assertIn("7 more plan item(s) omitted", rendered)
+        self.assertIn("12 total, showing 10", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -916,6 +979,172 @@ class WorkBuddyTests(unittest.TestCase):
             # Naming the running session explicitly is still honoured.
             named = resolve_session("workbuddy", self.MAIN_ID, self.cwd, exclude=exclude)
             self.assertEqual(named["session_id"], self.MAIN_ID)
+
+
+class StepCodeTests(unittest.TestCase):
+    """Step Code v3 JSONL sessions under ~/.stepcode/agent/sessions."""
+
+    MAIN_ID = "11111111-2222-4333-8444-555555555555"
+    OLDER_ID = "99999999-8888-4777-8666-555555555555"
+
+    def setUp(self):
+        from unittest import mock
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / ".stepcode"
+        self.project = self.root / "agent" / "sessions" / "--tmp-proj--"
+        self.project.mkdir(parents=True)
+        self.cwd = str(Path(self.tmp.name) / "proj")
+        patcher = mock.patch.dict(os.environ, {"STEPCODE_CONFIG_DIR": str(self.root)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, session_id, records, name=None):
+        path = self.project / (name or f"2026-12-05T00-00-00-000Z_{session_id}.jsonl")
+        path.write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+            encoding="utf-8",
+        )
+        return path
+
+    def message(self, identifier, parent, role, content, timestamp="2026-12-05T00:00:01Z", **extra):
+        return {
+            "type": "message",
+            "id": identifier,
+            "parentId": parent,
+            "timestamp": timestamp,
+            "message": {"role": role, "content": content, **extra},
+        }
+
+    def main_session(self):
+        return self.write(self.MAIN_ID, [
+            {"type": "session", "id": self.MAIN_ID, "parentId": None,
+             "timestamp": "2026-12-05T00:00:00Z", "cwd": self.cwd, "version": 3},
+            {"type": "custom_message", "customType": "step-runtime-context",
+             "id": "ctx", "parentId": "s", "timestamp": "2026-12-05T00:00:00Z",
+             "content": "<system-reminder>branch: main</system-reminder>",
+             "display": False, "details": {"branch": "main"}},
+            {"type": "session_info", "id": "info", "parentId": "ctx",
+             "timestamp": "2026-12-05T00:00:00Z", "name": "StepCode handoff"},
+            self.message("u1", "info", "user", [{"type": "text", "text": "fix the parser"}]),
+            self.message("dead", "u1", "assistant", [{"type": "text", "text": "abandoned work"}],
+                         timestamp="2026-12-05T00:00:02Z"),
+            self.message("a1", "u1", "assistant", [
+                {"type": "thinking", "thinking": "private reasoning", "thinkingSignature": "sig"},
+                {"type": "text", "text": "I will inspect it."},
+                {"type": "toolCall", "id": "call-1", "name": "write_file",
+                 "arguments": {"path": self.cwd + "/src/parser.py", "content": "x"}},
+            ], timestamp="2026-12-05T00:00:03Z", model="step-5"),
+            self.message("r1", "a1", "toolResult", [{"type": "text", "text": "write failed"}],
+                         timestamp="2026-12-05T00:00:04Z", toolCallId="call-1",
+                         toolName="write_file", isError=True),
+            {"type": "compaction", "id": "compact", "parentId": "r1",
+             "timestamp": "2026-12-05T00:00:05Z", "summary": "Prior context: parser work."},
+            self.message("u2", "compact", "user", [
+                {"type": "text", "text": "continue with tests"},
+                {"type": "image", "data": "not-replayed"},
+            ], timestamp="2026-12-05T00:00:06Z"),
+            self.message("a2", "u2", "assistant", [{"type": "text", "text": "Tests are next."}],
+                         timestamp="2026-12-05T00:00:07Z", model="step-5"),
+            {"type": "custom", "customType": "step.activity", "id": "tail",
+             "parentId": "a2", "timestamp": "2026-12-05T00:00:08Z",
+             "data": {"kind": "tool", "stage": "completed"}},
+        ])
+
+    def test_reader_renders_live_branch_and_compaction_safely(self):
+        result = read_stepcode_session(self.main_session())
+        self.assertEqual(result["tool"], "stepcode")
+        self.assertEqual(result["source"], "stepcode")
+        self.assertEqual(result["session_id"], self.MAIN_ID)
+        self.assertEqual(result["title"], "StepCode handoff")
+        self.assertEqual(result["branch"], "main")
+        self.assertEqual(result["model"], "step-5")
+        requests = [turn["text"] for turn in result["turns"] if turn["role"] == "user"]
+        self.assertEqual(requests, ["fix the parser", "continue with tests\n[image content unavailable]"])
+        texts = [turn["text"] for turn in result["turns"] if turn["role"] == "assistant"]
+        self.assertNotIn("abandoned work", texts)
+        self.assertNotIn("private reasoning", sr.render_digest(result))
+        self.assertIn("Prior context: parser work.", result["prior_context"]["text"])
+        calls = [call for turn in result["turns"] for call in turn["tool_calls"]]
+        self.assertEqual([call["name"] for call in calls], ["write_file"])
+        self.assertTrue(result["turns"][1]["tool_results"][0]["is_error"])
+        self.assertIn("src/parser.py", [item["path"] for item in result["files_touched"]])
+        codes = {warning["code"] for warning in result["warnings"]}
+        self.assertTrue({"branch_records_skipped", "history_compacted", "attachments_skipped"} <= codes)
+
+    def test_discovery_and_native_resolution(self):
+        from reader_discovery import discover_sessions, resolve_session
+
+        path = self.main_session()
+        listed = discover_sessions("stepcode", self.cwd, 0)
+        self.assertEqual([item["session_id"] for item in listed], [self.MAIN_ID])
+        self.assertEqual(listed[0]["title"], "StepCode handoff")
+        self.assertEqual(discover_sessions("stepcode", "/elsewhere", 0), [])
+        self.assertEqual(
+            Path(resolve_session("stepcode", self.MAIN_ID, "/elsewhere")["path"]).resolve(),
+            path.resolve(),
+        )
+        self.assertEqual(resolve_session("stepcode", str(path), "/elsewhere")["session_id"], self.MAIN_ID)
+
+    def test_json_uses_compact_digest_payload(self):
+        self.main_session()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = sr.main(["stepcode", "show", self.MAIN_ID, "--cwd", self.cwd, "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertIn("digest", payload)
+        self.assertNotIn("turns", payload)
+        self.assertNotIn("files_touched", payload)
+        self.assertNotIn("plan_state", payload)
+
+    def test_subagents_hidden_by_default_but_reachable_by_id(self):
+        from reader_discovery import discover_sessions, resolve_session
+
+        self.main_session()
+        subagent_id = "subagent-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        subagent = self.write(subagent_id, [
+            {"type": "session", "id": subagent_id, "parentId": None,
+             "timestamp": "2026-12-05T00:00:10Z", "cwd": self.cwd, "version": 3},
+            self.message("sub-u", "s", "user", [{"type": "text", "text": "child work"}]),
+        ], name=f"2026-12-05T00-00-10-000Z_{subagent_id}.jsonl")
+        os.utime(subagent, (1_800_000_000, 1_800_000_000))
+
+        listed = discover_sessions("stepcode", self.cwd, 0)
+        self.assertEqual([item["session_id"] for item in listed], [self.MAIN_ID])
+        included = discover_sessions("stepcode", self.cwd, 0, include_subagents=True)
+        self.assertEqual({item["session_id"] for item in included}, {self.MAIN_ID, subagent_id})
+        self.assertEqual(resolve_session("stepcode", "latest", self.cwd)["session_id"], self.MAIN_ID)
+        self.assertEqual(
+            resolve_session("stepcode", "latest", self.cwd, include_subagents=True)["session_id"],
+            subagent_id,
+        )
+        self.assertEqual(
+            resolve_session("stepcode", subagent_id, self.cwd)["session_id"],
+            subagent_id,
+        )
+
+    def test_current_session_exclusion_and_aliases(self):
+        from unittest import mock
+        from reader_discovery import current_session_ids, resolve_session
+
+        older = self.write(self.OLDER_ID, [
+            {"type": "session", "id": self.OLDER_ID, "parentId": None,
+             "timestamp": "2026-12-04T00:00:00Z", "cwd": self.cwd, "version": 3},
+            self.message("old-u", "s", "user", [{"type": "text", "text": "older work"}]),
+        ], name=f"2026-12-04T00-00-00-000Z_{self.OLDER_ID}.jsonl")
+        os.utime(older, (1_700_000_000, 1_700_000_000))
+        self.main_session()
+        with mock.patch.dict(os.environ, {"STEPCODE_SESSION_ID": self.MAIN_ID.upper()}):
+            excluded = current_session_ids()
+            self.assertIn(self.MAIN_ID, excluded)
+            latest = resolve_session("stepcode", "latest", self.cwd, exclude=excluded)
+            self.assertEqual(latest["session_id"], self.OLDER_ID)
+            named = resolve_session("stepcode", self.MAIN_ID, self.cwd, exclude=excluded)
+            self.assertEqual(named["session_id"], self.MAIN_ID)
+        self.assertEqual(sr.TOOL_ALIASES.get("step-code"), "stepcode")
+        self.assertIn("stepcode", sr.TOOLS)
 
 
 def _pbi(n):

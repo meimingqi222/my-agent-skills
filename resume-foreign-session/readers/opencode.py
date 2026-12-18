@@ -469,6 +469,76 @@ def read_opencode2_session(
                 "WHERE session_id = ? ORDER BY seq, time_created",
                 (session_id,),
             ).fetchall()
+
+            # 生产 OpenCode 把 assistant 的实际内容写在 session_part 表
+            # （按 message_id + ordinal 排列），message data 里的 content
+            # 数组是空的。旧的 beta 版本则直接写在 content 数组里；两条
+            # 路径都支持，session_part 优先。
+            parts_by_message: dict[str, list[dict[str, Any]]] = {}
+            if _table_columns(database, "session_part"):
+                part_rows = database.execute(
+                    "SELECT message_id, data FROM session_part "
+                    "WHERE session_id = ? ORDER BY ordinal, time_created",
+                    (session_id,),
+                ).fetchall()
+                for part_message_id, part_raw in part_rows:
+                    if not isinstance(part_message_id, str):
+                        continue
+                    try:
+                        part_value = json.loads(part_raw) if isinstance(part_raw, str) else None
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if isinstance(part_value, dict):
+                        parts_by_message.setdefault(part_message_id, []).append(part_value)
+
+            def harvest_part(
+                part: dict[str, Any],
+                role: str,
+                texts: list[str],
+                calls: list[dict[str, Any]],
+                results: list[dict[str, Any]],
+            ) -> str | None:
+                """Collect one v2 part. Returns 'synthetic' for harness text."""
+                part_type = part.get("type")
+                if part_type == "text":
+                    if role == "user" and part.get("synthetic"):
+                        return "synthetic"
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        texts.append(_safe_text(text))
+                    return None
+                if part_type == "tool":
+                    state = part.get("state")
+                    if not isinstance(state, dict):
+                        state = {}
+                    call_id = part.get("id") or part.get("callID")
+                    tool_name = part.get("name") or part.get("tool") or "tool"
+                    index.record(tool_name, state.get("input", {}))
+                    calls.append(
+                        {
+                            "id": call_id,
+                            "name": _safe_text(tool_name),
+                            "input": _json_preview(state.get("input", {}), max_tool_chars),
+                            "inert": True,
+                        }
+                    )
+                    output = _opencode2_tool_output(state, max_tool_chars)
+                    if output is not None:
+                        status = str(state.get("status") or "")
+                        results.append(
+                            {
+                                "tool_use_id": call_id,
+                                "content": output,
+                                "is_error": status in {"error", "rejected"} or "error" in state,
+                                "unavailable": False,
+                                "inert": True,
+                            }
+                        )
+                    return None
+                if part_type == "reasoning":
+                    return "reasoning"
+                return None
+
             skipped = 0
             synthetic = 0
             compaction_count = 0
@@ -515,49 +585,26 @@ def read_opencode2_session(
                     text = message.get("text")
                     if isinstance(text, str) and text.strip():
                         texts.append(_safe_text(text))
-                else:
-                    # v2 assistant 消息：content 数组包含 parts
+
+                # 生产格式优先：session_part 表里的 part。此时 message data
+                # 的 content 数组是空的，不能双收。
+                stored_parts = parts_by_message.get(message_id, [])
+                if stored_parts:
+                    for part in stored_parts:
+                        outcome = harvest_part(part, msg_type, texts, calls, results)
+                        if outcome == "synthetic":
+                            synthetic += 1
+                        elif outcome == "reasoning":
+                            skipped += 1
+                elif msg_type == "assistant":
+                    # 旧 beta 格式：content 数组直接携带 parts
                     content = message.get("content")
                     if isinstance(content, list):
                         for part in content:
                             if not isinstance(part, dict):
                                 continue
-                            part_type = part.get("type")
-                            if part_type == "text":
-                                text = part.get("text")
-                                if isinstance(text, str) and text.strip():
-                                    texts.append(_safe_text(text))
-                            elif part_type == "tool":
-                                state = part.get("state")
-                                if not isinstance(state, dict):
-                                    state = {}
-                                call_id = part.get("id")
-                                tool_name = part.get("name") or part.get("tool") or "tool"
-                                index.record(tool_name, state.get("input", {}))
-                                calls.append(
-                                    {
-                                        "id": call_id,
-                                        "name": _safe_text(tool_name),
-                                        "input": _json_preview(
-                                            state.get("input", {}), max_tool_chars
-                                        ),
-                                        "inert": True,
-                                    }
-                                )
-                                output = _opencode2_tool_output(state, max_tool_chars)
-                                if output is not None:
-                                    status = str(state.get("status") or "")
-                                    results.append(
-                                        {
-                                            "tool_use_id": call_id,
-                                            "content": output,
-                                            "is_error": status in {"error", "rejected"}
-                                            or "error" in state,
-                                            "unavailable": False,
-                                            "inert": True,
-                                        }
-                                    )
-                            elif part_type == "reasoning":
+                            outcome = harvest_part(part, msg_type, texts, calls, results)
+                            if outcome == "reasoning":
                                 skipped += 1
 
                 text = "\n".join(part for part in texts if part.strip())

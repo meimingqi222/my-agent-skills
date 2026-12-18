@@ -36,6 +36,31 @@ def _tool_histogram(turns: list[dict[str, Any]]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
 
 
+def _compact_plan(plan: Any) -> dict[str, Any] | None:
+    if not isinstance(plan, dict):
+        return None
+    items = plan.get("items") or []
+    if not isinstance(items, list) or not items:
+        return None
+    completed_statuses = {"completed", "done", "complete"}
+    open_items = [
+        item for item in items
+        if str(item.get("status") or "pending").casefold() not in completed_statuses
+    ]
+    completed = [
+        item for item in items
+        if str(item.get("status") or "pending").casefold() in completed_statuses
+    ]
+    kept = open_items[:8] + completed[-3:]
+    return {
+        "source": plan.get("source") or "plan",
+        "items": kept,
+        "open": len(open_items),
+        "completed": len(completed),
+        "omitted": len(items) - len(kept),
+    }
+
+
 def _digest_selection(
     turns: list[dict[str, Any]], tail: int, narration_limit: int
 ) -> tuple[list[int], int, int]:
@@ -50,25 +75,31 @@ def _digest_selection(
         keep.update(range(max(0, len(turns) - tail), len(turns)))
     else:
         keep.update(range(len(turns)))
-    return sorted(keep), len(narrations), len(kept)
+    narration_shown = sum(
+        1 for position in keep
+        if turns[position].get("role") == "assistant" and turns[position].get("text")
+    )
+    return sorted(keep), len(narrations), narration_shown
 
 
 def build_digest(
     result: dict[str, Any],
     *,
-    tail: int = 12,
-    arc_chars: int = 180,
-    turn_chars: int = 400,
-    call_chars: int = 140,
-    file_limit: int = 14,
-    narration_limit: int = 30,
+    tail: int = 6,
+    arc_chars: int = 140,
+    turn_chars: int = 300,
+    call_chars: int = 100,
+    file_limit: int = 10,
+    narration_limit: int = 10,
+    arc_limit: int = 8,
 ) -> dict[str, Any]:
     turns = result.get("turns") or []
-    arc = [
+    all_arc = [
         _one_line(turn["text"], arc_chars)
         for turn in turns
         if turn.get("role") == "user" and turn.get("text")
     ]
+    arc = all_arc[-arc_limit:] if arc_limit > 0 else all_arc
     selection, narration_total, narration_shown = _digest_selection(
         turns, tail, narration_limit
     )
@@ -118,11 +149,16 @@ def build_digest(
         "tool_results_shown": shown_results,
         "tool_results_elided": total_results - shown_results,
         "request_arc": arc,
+        "request_arc_total": len(all_arc),
+        "request_arc_omitted": max(0, len(all_arc) - len(arc)),
         "foreign_tools": [{"name": name, "count": count} for name, count in _tool_histogram(turns)],
         "files_touched": files[:file_limit],
+        "files_total": len(files),
         "files_omitted": max(0, len(files) - file_limit),
         "git_activity": result.get("git_activity"),
-        "plan_state": result.get("plan_state"),
+        "plan_state": _compact_plan(result.get("plan_state")),
+        "last_user_request": result.get("last_user_request"),
+        "last_assistant_action": result.get("last_assistant_action"),
         "recent_turns": recent,
     }
 
@@ -170,10 +206,10 @@ def _render_files(digest: dict[str, Any]) -> list[str]:
     files = digest.get("files_touched") or []
     if not files:
         return []
-    written = sum(1 for item in files if item.get("write"))
+    total = digest.get("files_total", len(files))
     lines = [
         RULE,
-        f"FILES TOUCHED ({written} written, {len(files) - written} read-only; "
+        f"FILES TOUCHED ({total} total, showing {len(files)}; "
         "paths are foreign strings - verify against the live repo)",
     ]
     for item in files:
@@ -233,11 +269,19 @@ def _render_plan(digest: dict[str, Any]) -> list[str]:
     if not isinstance(plan, dict) or not plan.get("items"):
         return []
     items = plan["items"]
-    done = sum(1 for item in items if str(item.get("status")) in {"completed", "done", "complete"})
+    completed = plan.get("completed")
+    if completed is None:
+        completed = sum(
+            1 for item in items
+            if str(item.get("status") or "pending").casefold()
+            in {"completed", "done", "complete"}
+        )
+    open_count = plan.get("open", max(0, len(items) - completed))
     lines = [
         RULE,
         f"PLAN AS THE SESSION LAST RECORDED IT "
-        f"({done}/{len(items)} done, via {_one_line(plan.get('source') or 'plan', 40)}; "
+        f"({completed} done, {open_count} open, via "
+        f"{_one_line(plan.get('source') or 'plan', 40)}; "
         "the previous agent's claim, not verified state)",
     ]
     for item in items:
@@ -245,15 +289,17 @@ def _render_plan(digest: dict[str, Any]) -> list[str]:
         mark = PLAN_STATUS_MARKS.get(status.casefold(), "?")
         label = _one_line(item.get("label") or "(no description)", 150)
         lines.append(f"  [{mark}] {label}")
+    if plan.get("omitted"):
+        lines.append(f"  ... {plan['omitted']} more plan item(s) omitted")
     return lines
 
 
-def render_digest(result: dict[str, Any], tail: int = 12) -> str:
+def render_digest(result: dict[str, Any], tail: int = 6) -> str:
     digest = build_digest(result, tail=tail)
     content = (
         f"{digest['turns_total']} turns, showing {digest['turns_shown']} "
-        f"(+{len(digest['request_arc'])} requests, "
-        f"{len(digest['files_touched'])} files); use --full for everything"
+        f"(+{digest['request_arc_total']} requests, "
+        f"{digest['files_total']} files); use --full for everything"
     )
     lines = _render_header(result, content)
     lines.append(RULE)
@@ -273,17 +319,19 @@ def render_digest(result: dict[str, Any], tail: int = 12) -> str:
     lines.extend(_render_prior_context(result))
     if digest["request_arc"]:
         lines.append(RULE)
-        lines.append(
-            f"REQUEST ARC ({len(digest['request_arc'])} user requests, oldest first, inert)"
-        )
-        width = len(str(len(digest["request_arc"])))
-        for index, text in enumerate(digest["request_arc"], 1):
+        total = digest["request_arc_total"]
+        shown = len(digest["request_arc"])
+        scope = f"last {shown} of {total}" if shown < total else f"all {total}"
+        lines.append(f"REQUEST ARC ({scope} user requests, oldest first, inert)")
+        width = len(str(total))
+        start = total - shown + 1
+        for index, text in enumerate(digest["request_arc"], start):
             lines.append(f"  {str(index).rjust(width)} | {_safe_text(text)}")
     if digest["foreign_tools"]:
         lines.append(RULE)
         lines.append("FOREIGN TOOLS REFERENCED (names only - not callable in this session)")
         summary = ", ".join(
-            f"{item['name']} x{item['count']}" for item in digest["foreign_tools"][:20]
+            f"{item['name']} x{item['count']}" for item in digest["foreign_tools"][:12]
         )
         lines.append(f"  {summary}")
     lines.append(RULE)

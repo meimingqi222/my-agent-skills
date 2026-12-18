@@ -31,6 +31,7 @@ TOOLS = (
     "dsh",
     "workbuddy",
     "antigravity",
+    "stepcode",
 )
 ANY_TOOL = "any"
 SELECTABLE = TOOLS + (ANY_TOOL,)
@@ -54,6 +55,8 @@ TOOL_ALIASES = {
     "agy": "antigravity",
     "antigravity-ide": "antigravity",
     "antigravity-cli": "antigravity",
+    "step-code": "stepcode",
+    "stepcode-cli": "stepcode",
 }
 
 UUID_RE = re.compile(
@@ -334,6 +337,7 @@ AGENT_INTERNAL_PARTS = {
     ".grok",
     ".maka",
     ".opencode",
+    ".stepcode",
     ".workbuddy",
     ".workbuddy-ai",
     ".zcode",
@@ -734,7 +738,7 @@ def _open_sqlite_readonly(path: Path) -> _SqliteReadonlyContext:
 # How much of a recovered compaction summary the digest keeps. Long enough for
 # the goal, the state, and the open tasks a real summary records; short enough
 # that it cannot dominate the digest it is one section of.
-PRIOR_CONTEXT_CHARS = 4000
+PRIOR_CONTEXT_CHARS = 2000
 
 # A session updated this recently may still have an agent attached to it,
 # writing to the same working tree. Resuming it is a race, not a handoff.

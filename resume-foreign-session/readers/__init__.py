@@ -178,6 +178,14 @@ from readers.pi import (
     _pi_session_id_from_path,
     read_pi_session,
 )
+from readers.stepcode import (
+    STEPCODE_KNOWN_TYPES,
+    _discover_stepcode,
+    _find_stepcode_id,
+    _stepcode_quick_meta,
+    _stepcode_session_roots,
+    read_stepcode_session,
+)
 from readers.workbuddy import (
     WORKBUDDY_ID_RE,
     _discover_workbuddy,
@@ -348,6 +356,12 @@ __all__ = [
     "read_opencode2_session",
     "read_opencode_session",
     "read_pi_session",
+    "STEPCODE_KNOWN_TYPES",
+    "_discover_stepcode",
+    "_find_stepcode_id",
+    "_stepcode_quick_meta",
+    "_stepcode_session_roots",
+    "read_stepcode_session",
     "WORKBUDDY_ID_RE",
     "_discover_workbuddy",
     "_find_workbuddy_id",

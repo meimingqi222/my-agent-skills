@@ -37,6 +37,7 @@ from readers import (
     _discover_opencode2,
     _discover_pi,
     _discover_qoder,
+    _discover_stepcode,
     _discover_zcode,
     _find_amp_id,
     _find_antigravity_id,
@@ -52,6 +53,7 @@ from readers import (
     _find_opencode_id,
     _find_pi_id,
     _find_qoder_id,
+    _find_stepcode_id,
     _find_zcode_id,
     _grok_config_dir,
     _grok_meta,
@@ -61,6 +63,8 @@ from readers import (
     _pi_quick_meta,
     _pi_session_id_from_path,
     _qoder_config_dir,
+    _stepcode_quick_meta,
+    _stepcode_session_roots,
     _dsh_data_dir,
     _dsh_quick_meta,
     read_amp_session,
@@ -85,6 +89,7 @@ from readers import (
     _workbuddy_quick_meta,
     _workbuddy_source,
     read_qoder_session,
+    read_stepcode_session,
     read_zcode_session,
 )
 from readers.codex import CODEX_ROLLOUT_RE, _codex_id_from_path
@@ -136,6 +141,7 @@ CURRENT_SESSION_ENV = (
     "PI_SESSION_ID",
     "DSH_SESSION_ID",
     "CODEBUDDY_SESSION_ID",
+    "STEPCODE_SESSION_ID",
 )
 
 
@@ -174,13 +180,18 @@ def _excluded(session: dict[str, Any], exclude: set[str]) -> bool:
 
 
 def discover_sessions(
-    tool: str, cwd: str | None, within_min: int = 0
+    tool: str,
+    cwd: str | None,
+    within_min: int = 0,
+    include_subagents: bool = False,
 ) -> list[dict[str, Any]]:
     if tool == ANY_TOOL:
         combined: list[dict[str, Any]] = []
         for name in TOOLS:
             try:
-                combined.extend(discover_sessions(name, cwd, within_min))
+                combined.extend(
+                    discover_sessions(name, cwd, within_min, include_subagents)
+                )
             except ReaderError:
                 continue
         return _sort_and_dedupe(combined)
@@ -197,7 +208,10 @@ def discover_sessions(
         sessions = _discover_devin_cli(requested_cwd, within_min)
         sessions.extend(_discover_devin_next(requested_cwd, within_min))
     elif tool == "opencode":
-        sessions = _discover_opencode(requested_cwd, within_min)
+        # 现代 OpenCode 全部写在 session_v2 schema 里；opencode 这个对外
+        # 工具名必须两代通吃，否则新格式的会话对用户不可见。
+        sessions = _discover_opencode2(requested_cwd, within_min)
+        sessions.extend(_discover_opencode(requested_cwd, within_min))
     elif tool == "opencode2":
         sessions = _discover_opencode2(requested_cwd, within_min)
     elif tool == "qoder":
@@ -218,6 +232,8 @@ def discover_sessions(
         sessions = _discover_workbuddy(requested_cwd, within_min)
     elif tool == "antigravity":
         sessions = _discover_antigravity(requested_cwd, within_min)
+    elif tool == "stepcode":
+        sessions = _discover_stepcode(requested_cwd, within_min, include_subagents)
     else:
         sessions = _discover_cursor_cli(requested_cwd, within_min)
         sessions.extend(_discover_cursor_desktop(requested_cwd, within_min))
@@ -244,6 +260,23 @@ def _candidate_from_path(tool: str, raw_path: str, cwd: str) -> dict[str, Any] |
     if tool != "grok" and _under(path, _grok_config_dir()):
         return None
     if tool != "antigravity" and _under(path, _antigravity_gemini_dir()):
+        return None
+    if tool == "stepcode":
+        if path.is_file() and path.suffix == ".jsonl" and any(
+            _under(path, root) for root in _stepcode_session_roots()
+        ):
+            meta = _stepcode_quick_meta(path)
+            if meta is None:
+                return None
+            return {
+                "tool": tool,
+                "source": "stepcode",
+                "session_id": meta["session_id"],
+                "path": str(path),
+                "title": meta.get("title"),
+                "cwd": meta.get("cwd") or cwd,
+                "updated_at_ms": updated,
+            }
         return None
     if tool == "antigravity":
         if path.is_file() and path.suffix in {".db", ".pb"} and path.parent.name == "conversations":
@@ -444,7 +477,9 @@ def _finders() -> dict[str, Any]:
         "cursor": lambda sid, cwd: _find_cursor_id(sid, cwd, _candidate_from_path),
         "amp": lambda sid, cwd: _find_amp_id(sid, cwd),
         "devin": lambda sid, cwd: _find_devin_id(sid, cwd, _candidate_from_path),
-        "opencode": _find_opencode_id,
+        "opencode": lambda sid, cwd: (
+            _find_opencode2_id(sid, cwd) or _find_opencode_id(sid, cwd)
+        ),
         "opencode2": _find_opencode2_id,
         "qoder": lambda sid, cwd: _find_qoder_id(sid, cwd, _candidate_from_path),
         "commandcode": lambda sid, cwd: _find_commandcode_id(sid, cwd, _candidate_from_path),
@@ -455,6 +490,7 @@ def _finders() -> dict[str, Any]:
         "dsh": lambda sid, cwd: _find_dsh_id(sid, cwd, _candidate_from_path),
         "workbuddy": _find_workbuddy_id,
         "antigravity": lambda sid, cwd: _find_antigravity_id(sid, cwd, _candidate_from_path),
+        "stepcode": lambda sid, cwd: _find_stepcode_id(sid, cwd, _candidate_from_path),
     }
 
 
@@ -465,6 +501,7 @@ def resolve_session(
     within_min: int = 0,
     any_cwd: bool = False,
     exclude: set[str] | None = None,
+    include_subagents: bool = False,
 ) -> dict[str, Any]:
     ref = (reference or "").strip()
     if not ref or ref.casefold() == "latest":
@@ -476,14 +513,16 @@ def resolve_session(
     skip = exclude or set() if ref == "latest" else set()
     sessions = [
         item
-        for item in discover_sessions(tool, None if any_cwd else cwd, within_min)
+        for item in discover_sessions(
+            tool, None if any_cwd else cwd, within_min, include_subagents
+        )
         if not _excluded(item, skip)
     ]
     if ref == "latest":
         if not sessions and not any_cwd:
             sessions = [
                 item
-                for item in discover_sessions(tool, None, within_min)
+                for item in discover_sessions(tool, None, within_min, include_subagents)
                 if not _excluded(item, skip)
             ]
             if sessions:
@@ -499,7 +538,7 @@ def resolve_session(
     if (
         UUID_RE.fullmatch(ref)
         or UUID_RE.fullmatch(uuid_ref)
-        or ref.startswith(("ses_", "sess_"))
+        or ref.startswith(("ses_", "sess_", "subagent-"))
         or WORKBUDDY_ID_RE.fullmatch(ref)
     ):
         finders = _finders()
@@ -562,4 +601,6 @@ def read_resolved_session(
         return read_workbuddy_session(candidate["path"], max_tool_chars)
     if tool == "antigravity":
         return read_antigravity_session(candidate["path"], max_tool_chars)
+    if tool == "stepcode":
+        return read_stepcode_session(candidate["path"], max_tool_chars)
     return read_cursor_session(candidate, max_tool_chars)

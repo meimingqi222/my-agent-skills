@@ -180,6 +180,7 @@ from readers import (
     _discover_opencode_schema,
     _discover_pi,
     _discover_qoder,
+    _discover_stepcode,
     _discover_zcode,
     _drop_last_user_turns,
     _existing_codex_rollout,
@@ -199,6 +200,7 @@ from readers import (
     _find_opencode_schema_id,
     _find_pi_id,
     _find_qoder_id,
+    _find_stepcode_id,
     _find_zcode_id,
     GROK_KNOWN_TYPES,
     GROK_SUMMARY_RE,
@@ -245,6 +247,8 @@ from readers import (
     _qoder_config_dir,
     _qoder_head_types,
     _qoder_quick_meta,
+    _stepcode_quick_meta,
+    _stepcode_session_roots,
     _read_codex_jsonl,
     _read_cursor_transcript,
     _read_cursor_values,
@@ -274,6 +278,7 @@ from readers import (
     read_opencode_session,
     read_pi_session,
     read_qoder_session,
+    read_stepcode_session,
     read_zcode_session,
 )
 
@@ -308,7 +313,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", default=os.getcwd())
     parser.add_argument("--within-min", type=int, default=0)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--max-tool-chars", type=int, default=300)
+    parser.add_argument("--max-tool-chars", type=int, default=160)
     parser.add_argument(
         "--full",
         action="store_true",
@@ -317,7 +322,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tail",
         type=int,
-        default=12,
+        default=6,
         help="turns of recent history to keep in the digest (0 keeps all)",
     )
     parser.add_argument(
@@ -337,6 +342,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-current",
         action="store_true",
         help="allow selecting the calling agent's own session (off by default)",
+    )
+    parser.add_argument(
+        "--include-subagents",
+        action="store_true",
+        help="include subagent sessions in listings and latest/title selection",
     )
     return parser
 
@@ -361,7 +371,10 @@ def main(argv: list[str] | None = None) -> int:
             sessions = [
                 item
                 for item in discover_sessions(
-                    args.tool, None if args.any_cwd else args.cwd, args.within_min
+                    args.tool,
+                    None if args.any_cwd else args.cwd,
+                    args.within_min,
+                    args.include_subagents,
                 )
                 if not _excluded(item, exclude)
             ]
@@ -385,7 +398,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
         candidate = resolve_session(
-            args.tool, args.ref, args.cwd, args.within_min, args.any_cwd, exclude
+            args.tool,
+            args.ref,
+            args.cwd,
+            args.within_min,
+            args.any_cwd,
+            exclude,
+            args.include_subagents,
         )
         result = read_resolved_session(candidate, args.max_tool_chars)
         _warn_if_live(result)
@@ -403,7 +422,27 @@ def main(argv: list[str] | None = None) -> int:
             if args.full:
                 payload = result
             else:
-                payload = {key: value for key, value in result.items() if key != "turns"}
+                payload = {
+                    key: result.get(key)
+                    for key in (
+                        "tool",
+                        "source",
+                        "session_id",
+                        "path",
+                        "title",
+                        "cwd",
+                        "branch",
+                        "created_at",
+                        "updated_at",
+                        "source_repo_root_path",
+                        "prior_context",
+                        "warnings",
+                        "model",
+                        "agent",
+                        "base_commit",
+                    )
+                    if result.get(key) is not None
+                }
                 payload["digest"] = build_digest(result, tail=args.tail)
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
