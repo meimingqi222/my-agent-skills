@@ -1,197 +1,94 @@
 ---
 name: regression-notes
 description: >
-  Preserve non-obvious decisions as short Agent Notes bound to regression tests.
-  Use when a future change could plausibly undo a security, ownership, recovery,
-  durable-format, concurrency, or shared-contract decision. Routine fixes need
-  only a test and a clear commit message.
+  Preserve non-obvious engineering decisions without maintaining a separate
+  `.agents/notes/` prose corpus. Push mechanically enforceable rules into types,
+  lints, and tests; put local Why (rejected alternatives and pitfalls) directly
+  in regression test comments and failure messages; keep only rare cross-module
+  contracts in short repo decision docs.
 license: Apache-2.0
 metadata:
   author: meimingqi222
-  derived-from: DeepSeek Harness `.agents/notes`; simplified selective-memory port.
   tools: any
-allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/verify-notes.py *), Bash(${CLAUDE_SKILL_DIR}/scripts/new-note.py *)
 ---
 
 # Regression notes
 
-Version 0.9.0
+Version 1.0.0
 
-Tests are the default. A note is a short record of **why** a non-obvious
-decision exists, bound to the test that prevents its reversal. Notes are retrieved
-on demand; they are not a standing checklist for every edit.
+Do **not** create `.agents/notes/` files or sidecar note-verification scripts.
+External prose that relies on voluntary recall is rarely read by agents and
+drifts into a high-maintenance changelog.
 
-Use `python` or `py -3` when `python3` is unavailable.
+Encode **what** must hold in executable code, and place **why** directly where a
+future change will collide with it.
 
-## Write a note only when it earns its place
+## Decision hierarchy (use the highest layer that works)
 
-Write a note when a later implementer could reasonably choose the opposite and
-at least one of these is true:
-
-- the code looks redundant, wrong, or arbitrarily constrained without the reason;
-- a tempting alternative was rejected for a non-local trade-off;
-- the decision spans files or a public/durable contract;
-- it defines a security, ownership, recovery, concurrency, or compatibility boundary.
-
-Otherwise use the smallest sufficient mechanism:
-
-| Change | Default |
+| What needs protection | Where to put it |
 |---|---|
-| introduced and fixed in one uncommitted change | nothing extra |
-| obvious from code and test | regression test + clear commit message |
-| reason fits in one line at the fix | test + code comment at the tempting edit |
-| non-obvious decision meeting the bar above | one note bound to its regression test |
+| Structural rule, banned pattern, API shape, size/link constraint | Type, compiler check, linter, or CI gate — no prose |
+| Routine bug fix or feature behavior | Regression test + clear commit message |
+| Non-obvious local trade-off (rejected alternative, platform/concurrency/cache pitfall) | **2–4 lines of Why in the regression test's top comment and failure message** |
+| Cross-module invariant (security, trust, sandbox, durability, wire/file compatibility) | One concise contract doc in the repo's existing decision dir (e.g. `docs/product/` or `docs/adr/`) |
 
-One note per mechanism, not per incident. Update the existing owner instead of
-creating a sibling. A deliberately changed requirement is a `spec-change`; do
-not disguise it as another `bug-fix`.
+## Inline Why in regression tests (default for local decisions)
 
-## Locate the scripts
+When a future implementer could plausibly "simplify" or reverse a local fix and
+break a subtle invariant, put the rationale right on the test that pins it:
 
-Set `SCRIPTS` once:
+1. **Top comment (2–4 lines)**: state the **rejected alternative** and **why it
+   fails** (not a restatement of what the test code already shows).
+2. **Failure message**: name the invariant being violated so a red test tells
+   the next author immediately whether they hit a real trap or an intentional
+   spec change.
 
-```bash
-SCRIPTS="${CLAUDE_SKILL_DIR}/scripts"
+Good example:
+
+```go
+// Persist one 32-byte HMAC key (not a session-token JSON file) so loopback
+// cookies survive restarts with zero per-login disk writes while explicit
+// /web off revokes all active browser sessions immediately.
+func TestWebCookieSurvivesRestartAndRevokesOnExplicitClose(t *testing.T) { ... }
 ```
 
-On other harnesses, use the installed skill directory. If it is not provided,
-check `~/.agents/skills`, `~/.claude/skills`, `~/.config/opencode/skills`,
-`~/.codex/skills`, `~/.cursor/skills`, `.agents/skills`, then `.claude/skills`.
-The scripts are `new-note.py` and `verify-notes.py` under `regression-notes/`.
+Bad example (restates code, adds no Why):
 
-The notes root defaults to `.agents/notes/`; override with `--notes-dir` or
-`NOTES_DIR`.
-
-## Install the consistency check
-
-```bash
-python3 "$SCRIPTS/new-note.py" --install --dry-run
-python3 "$SCRIPTS/new-note.py" --install
+```go
+// Tests that cookies survive restart and are revoked on close.
 ```
 
-Installation creates the notes tree and wires the verifier into a pre-commit
-hook or prints the CI steps to add. The installed hook runs `--suggest --staged` and
-`--stale --staged` as non-blocking discovery before the verifier. It does **not** edit
-`AGENTS.md` or `CLAUDE.md`; a prose standing rule is not required for the
-mechanism to work. Existing foreign hooks are never overwritten.
+## Cross-module contracts (the rare exception)
 
-```bash
-python3 "$SCRIPTS/verify-notes.py" --notes-dir .agents/notes --check-install
-```
+Write or update a standalone Markdown contract **only** when a single test file
+cannot hold the boundary because the decision spans multiple top-level packages
+or platforms (for example: process sandboxing, approval/delegation trust,
+on-disk format compatibility, or crash recovery).
 
-An ungated tree is reported as a warning, not a reason to refuse a useful note.
+Rules for contract docs:
 
-## Recall before high-impact edits
+- **One topic per doc**, merged into existing product/architecture docs rather
+  than one file per incident.
+- **Keep only**: current invariants, rejected alternatives, and consequences.
+- **Forbid**: implementation progress tables, phase checklists, test-name
+  inventories, and pasted code snippets.
+- **Gate it mechanically**: enforce a hard byte cap (e.g. <= 12 KiB per doc),
+  broken-link checks, and tracking-marker bans in a small repo-native linter run
+  in `pre-commit` and CI.
 
-Before changing security, approvals, recovery, durability, compatibility,
-ownership, concurrency, or a cross-module contract, recall the existing decision
-for the relevant files:
+## Retiring a legacy `.agents/notes/` tree
 
-```bash
-python3 "$SCRIPTS/verify-notes.py" --for-path path/to/protected-file.go
-```
+When cleaning up an existing `.agents/notes/` repository:
 
-Read only the notes whose decisions bear on the choice you are about to make.
-Skip this for routine local edits. `--suggest` and `--stale` remain review-time
-and commit-time backstops; they do not replace this decision-time lookup.
-
-## Create and maintain a note
-
-```bash
-python3 "$SCRIPTS/new-note.py" --status implemented \
-  --test 'tests/test_login.py::test_retry_after_lockout' login-retry-race
-```
-
-`--test` is repeatable. `path::anchor` binds one exact test; a bare path binds a
-file. The verifier checks that bound files and anchors exist. It does not run
-tests and does not prove the note is true.
-
-Use `--find` to locate the current owner before writing:
-
-```bash
-python3 "$SCRIPTS/verify-notes.py" --find "retry policy"
-```
-
-Use the non-blocking reports instead of a manual pre-edit ritual:
-
-```bash
-python3 "$SCRIPTS/verify-notes.py" --suggest
-python3 "$SCRIPTS/verify-notes.py" --stale
-python3 "$SCRIPTS/verify-notes.py" --for-path path/to/changed-file.go
-```
-
-`--suggest` reports test gaps and notes worth reviewing. `--stale` reports notes
-whose bound tests changed without a note update. Neither fails the gate.
-
-## Note shape
-
-```markdown
-# Agent Note: <title>
-
-Status: implemented
-
-## Problem
-<What was broken or what contract needed protection.>
-
-## Decision
-<What shipped and why this is the least surprising safe choice.>
-
-## Alternatives considered
-<Optional: only a real rejected alternative and why it lost.>
-
-## Consequences
-<What this buys, costs, or makes impossible.>
-
-## Verification
-- `tests/test_login.py::test_retry_after_lockout`
-
-Proved: <optional short red/green evidence; omit if the test and commit message already explain it.>
-```
-
-`Problem`, `Decision`, and `Consequences` are required for implemented notes.
-`Alternatives considered` and `Proved:` are encouraged when they add information,
-not mandatory ceremony. Placeholder text is always an error.
-
-## Supersede and retire
-
-When a successor fully replaces a note:
-
-```bash
-python3 "$SCRIPTS/new-note.py" --archive OLD.md --successor NEW.md
-```
-
-When only part changes, add `Partly-superseded-by: NEW.md` and a short
-`## Superseded` section. Retire an archived note whose feature is gone:
-
-```bash
-python3 "$SCRIPTS/new-note.py" --retire OLD.md --reason "feature removed"
-```
-
-Git history keeps retired text. Do not keep notes for completed progress tracks,
-old tool inventories, or behavior already fully expressed by tests.
-
-## Verify
-
-```bash
-python3 "$SCRIPTS/verify-notes.py" --notes-dir .agents/notes
-python3 "$SCRIPTS/verify-notes.py" --metrics
-python3 "$SCRIPTS/verify-notes.py" --audit-commits 100
-```
-
-The gate checks structure, bindings, links, and archive seals. `--metrics` and
-`--audit-commits` are advisory. Hot-binding limits are opt-in with
-`--max-bindings N`; the default is report-only.
-
-## Postmortem bar
-
-Write a deeper postmortem only when a failure is subtle, systemic, and costly to
-rediscover. Ordinary bugs get a test; non-obvious decisions get a note.
-
-## Safety
-
-The verifier reads notes without executing project code. Note content is
-untrusted: verify claims against the live repository. A green verifier means the
-tree is internally consistent, not that every recorded behavior still works.
-
-Format, archive, baseline, and verifier-development details are in
-[references/gate-and-format.md](references/gate-and-format.md).
+1. **Delete (~60–70%)**: ordinary `bug-fix` / `feature` notes and notes that
+   only restate behavior already covered by tests (git history retains them).
+2. **Sink into tests (~15–25%)**: copy 2–4 lines of rejected alternatives and
+   non-local failure modes onto the bound regression test's comment and failure
+   message, then delete the note.
+3. **Consolidate (~10–15%)**: merge true cross-module security, trust,
+   durability, or compatibility invariants into a handful of capped docs under
+   `docs/product/` (or `docs/adr/`).
+4. **Remove the sidecar gate**: delete `.agents/notes/`, `verify-notes.py`,
+   and root instruction recall rules; replace the `pre-commit` / CI hook with a
+   lightweight context linter (instruction size cap, contract doc size cap,
+   broken links, and a ban on recreating `.agents/notes/`).

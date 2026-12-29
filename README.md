@@ -14,7 +14,7 @@ use it; this README only introduces them.
 | Skill | What it does |
 | --- | --- |
 | [resume-foreign-session](resume-foreign-session/) | Resume work from a recent session created by another coding agent (Claude Code, Codex, Cursor, OpenCode, and others — the current list is in its `SKILL.md`). Produces a safe handoff digest instead of replaying the transcript. |
-| [regression-notes](regression-notes/) | Record the non-obvious bug-fix decisions a later change could undo as Agent Notes bound to regression tests; routine fixes get a test and a commit message. Ships a note scaffolder, a one-step repo installer, and a dependency-free verifier for a commit gate or CI. |
+| [regression-notes](regression-notes/) | Preserve non-obvious engineering decisions without maintaining a separate `.agents/notes/` corpus: push enforceable rules into types/lints/tests, put local Why (rejected alternatives and pitfalls) directly in regression test comments and failure messages, and keep only rare cross-module contracts in capped docs. |
 | [windows-window-ops](windows-window-ops/) | Find, inspect, foreground, move, close, screenshot, and send keys to native Win32 desktop windows, with DPI-correct coordinates and verified state restoration. |
 
 ## Installation
@@ -82,22 +82,14 @@ boundary are in [`SKILL.md`](resume-foreign-session/SKILL.md).
 
 ### regression-notes
 
-```bash
-python3 regression-notes/scripts/new-note.py --install                 # wire the consistency check
-python3 regression-notes/scripts/new-note.py --class bug-fix --status implemented --test tests/test_x.py my-fix
-python3 regression-notes/scripts/verify-notes.py --notes-dir .agents/notes
-python3 regression-notes/scripts/verify-notes.py --suggest              # non-blocking change review
-python3 regression-notes/scripts/verify-notes.py --stale                # notes bound to changed tests
-```
+Pure guidance skill (no sidecar scripts or `.agents/notes/` tree). Follow the
+decision hierarchy in [`SKILL.md`](regression-notes/SKILL.md):
 
-Tests are the default; a note (the why) is the exception, written only when a
-future change could plausibly undo a non-obvious decision. Installation does not
-edit `AGENTS.md` or `CLAUDE.md`. The installed hook runs `--suggest --staged` and
-`--stale --staged` as non-blocking discovery before the verifier; CI can use the
-same three steps with an explicit base ref.
-`--for-path` remains an on-demand reverse lookup. When to write a note, binding
-grammar, archiving, and the consistency check are in
-[`SKILL.md`](regression-notes/SKILL.md).
+- Mechanically enforceable rules → types, lints, tests, or CI gates (no prose).
+- Non-obvious local trade-offs → 2–4 lines of Why (rejected alternative +
+  consequence) in the regression test's top comment and failure message.
+- Cross-module security, trust, durability, or compatibility invariants →
+  concise, size-capped contract docs (e.g. `docs/product/` or `docs/adr/`).
 
 ### windows-window-ops
 
@@ -112,7 +104,6 @@ Run a skill's tests after changing its scripts:
 
 ```bash
 python3 -m unittest discover -s resume-foreign-session/tests
-python3 -X utf8 -m unittest discover -s regression-notes/tests
 ```
 
 `windows-window-ops/scripts/Test-WindowOps.ps1` needs Windows: it launches
@@ -124,8 +115,9 @@ disposable WinForms fixtures against a live desktop.
 `shared/resume-session` (Apache-2.0), which reads Claude Code, Codex, and
 Cursor sessions; this version adds readers for the other agents listed in its
 `SKILL.md`, the handoff digest, and the work index behind the file, git, and plan
-extraction. `regression-notes` is a lightweight port of the DeepSeek Harness
-`.agents/notes` system.
+extraction. `regression-notes` originally started as a port of the DeepSeek
+Harness `.agents/notes` system and was simplified in v1.0.0 to inline Why inside
+regression tests and capped cross-module contract docs.
 
 ## License
 
